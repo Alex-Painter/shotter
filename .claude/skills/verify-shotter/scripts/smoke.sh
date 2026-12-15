@@ -39,14 +39,19 @@ echo "# Smoke run $(date)  display ${DW}x${DH}@${S}x" >> "$LOG"
 
 # Area: ⇧⌘4, drag 400×300 pt, expect a thumbnail and a 400×300 pt capture.
 j_area() {
-  local before; before="$(st quickAccessThumbnails)"
+  local before d0; before="$(st quickAccessThumbnails)"; d0="$(st lastCapture.date)"
+  sleep 1   # lastCapture.date has whole seconds
   "$DRIVE" move $((DX + 150)) $((DY + 150)) , key $M+4 , sleep 1200
   "$EV" screen area-overlay >/dev/null
   "$DRIVE" drag $((DX + 200)) $((DY + 200)) $((DX + 600)) $((DY + 500)) 25 , sleep 900
   "$EV" screen area-thumbnail >/dev/null
   local after w h kind
   after="$(st quickAccessThumbnails)"; w="$(st lastCapture.pixelWidth)"; h="$(st lastCapture.pixelHeight)"; kind="$(st lastCapture.kind)"
-  if [[ "$after" == "$((before + 1))" && "$kind" == "area" && "$w" == "$((400 * S))" && "$h" == "$((300 * S))" ]]; then
+  # A full Quick Access stack drops its oldest thumbnail for the new one, so
+  # on a re-run the count can stay the same: then require a new capture.
+  local grew=0; [[ "$after" == "$((before + 1))" ]] && grew=1
+  [[ "$before" -ge 3 && "$after" == "$before" && "$(st lastCapture.date)" != "$d0" ]] && grew=1
+  if [[ "$grew" == 1 && "$kind" == "area" && "$w" == "$((400 * S))" && "$h" == "$((300 * S))" ]]; then
     pass area "thumbnail ${before}→${after}, capture ${w}×${h}px"
   else
     fail area "thumbnails ${before}→${after}, kind=$kind, size=${w}×${h} (want $((400 * S))×$((300 * S)))"
