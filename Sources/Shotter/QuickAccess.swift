@@ -21,6 +21,12 @@ final class QuickAccessController {
         panels.append(panel)
         // Oldest beyond the limit go away quietly.
         while panels.count > maxVisible { close(panels.first!, animated: false, remember: true) }
+        // ...and so do those that no longer fit on the screen (tall
+        // captures, a small display). They can be brought back with
+        // Restore Recently Closed.
+        while panels.count > 1, stackHeight > screen.visibleFrame.height - margin * 2 {
+            close(panels.first!, animated: false, remember: true)
+        }
         layout(newest: panel)
     }
 
@@ -35,6 +41,10 @@ final class QuickAccessController {
         }
         anchorScreen = s
         return s
+    }
+
+    private var stackHeight: CGFloat {
+        panels.reduce(0) { $0 + $1.frame.height } + spacing * CGFloat(max(0, panels.count - 1))
     }
 
     /// Stack panels upward from the corner (or downward for top corners).
