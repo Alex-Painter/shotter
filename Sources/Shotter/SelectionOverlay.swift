@@ -596,7 +596,9 @@ final class SelectionView: NSView {
                     ring.stroke()
                 }
             }
-            drawSizeLabel(for: sel)
+            // An All-In-One selection being adjusted shows its size in the
+            // toolbar's fields instead (the label would sit under it).
+            if !(editable && anchor == nil) { drawSizeLabel(for: sel) }
         } else if let h = hovered?.rect {
             accent.withAlphaComponent(0.18).setFill()
             NSBezierPath(rect: h).fill()
