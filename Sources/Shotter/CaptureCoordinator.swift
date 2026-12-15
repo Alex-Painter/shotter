@@ -30,6 +30,12 @@ final class CaptureCoordinator {
             }
         case .pinLast:
             if let c = QuickAccessController.shared.newest ?? lastCapture { PinWindow.pin(c) } else { NSSound.beep() }
+        case .history:
+            HistoryWindowController.show()
+        case .settings:
+            SettingsWindowController.show()
+        case .status:
+            StatusReport.write(to: parameters["path"])
         }
     }
 

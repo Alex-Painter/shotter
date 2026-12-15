@@ -35,8 +35,7 @@ final class HistoryStore: ObservableObject {
     }
 
     private init() {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        folder = base.appendingPathComponent("Shotter/History", isDirectory: true)
+        folder = Settings.shared.dataDirectory.appendingPathComponent("History", isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         if let data = try? Data(contentsOf: indexURL), let list = try? JSONDecoder().decode([HistoryItem].self, from: data) {
             items = list

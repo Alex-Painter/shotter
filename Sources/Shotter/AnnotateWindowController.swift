@@ -4,6 +4,8 @@ import ShotterCore
 /// The annotation editor window.
 final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
     private static var open: [AnnotateWindowController] = []
+    static var openCount: Int { open.count }
+    static var frames: [NSRect] { open.compactMap { $0.window?.frame } }
 
     @discardableResult
     static func open(_ capture: Capture) -> AnnotateWindowController {

@@ -20,10 +20,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !Settings.shared.hasCompletedOnboarding || !ScreenCapturer.hasPermission {
             OnboardingWindowController.show()
         }
-        if ProcessInfo.processInfo.arguments.contains("--verify-ready") {
-            // Lets the verification skill know launch finished.
-            NSLog("shotter: ready")
-        }
+        // Lets scripts know launch finished and what state we're in.
+        MainActor.assumeIsolated { StatusReport.write() }
+        NSLog("shotter: ready")
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {

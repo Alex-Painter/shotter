@@ -53,6 +53,16 @@ final class Settings {
         ])
     }
 
+    /// History and status live here. Overridable with `-DataDir <path>` so a
+    /// verification run doesn't touch the real history.
+    var dataDirectory: URL {
+        if let p = d.string(forKey: "DataDir"), !p.isEmpty {
+            return URL(fileURLWithPath: (p as NSString).expandingTildeInPath, isDirectory: true)
+        }
+        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Shotter", isDirectory: true)
+    }
+
     var saveFolder: URL {
         get { URL(fileURLWithPath: (d.string(forKey: "SaveFolder")! as NSString).expandingTildeInPath, isDirectory: true) }
         set { d.set(newValue.path, forKey: "SaveFolder") }

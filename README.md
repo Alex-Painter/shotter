@@ -1,0 +1,80 @@
+# Shotter
+
+A fast, native macOS screenshot tool that lives in the menu bar. Capture an
+area, window or screen, and the result floats in a corner where you can copy,
+save, annotate, pin or drag it into any app. Everything stays on your Mac.
+
+Screenshots only for now (no recording), and no accounts or cloud.
+
+## Install
+
+Requires macOS 14 or later and Xcode (or the Command Line Tools) for `swift`.
+
+```bash
+git clone https://github.com/Alex-Painter/shotter && cd shotter
+make install
+```
+
+`make install` builds `Shotter.app`, signs it, copies it to /Applications and
+launches it. On first launch a setup window asks for Screen Recording
+permission, offers to turn off the macOS screenshot shortcuts so Shotter can
+use ⇧⌘3/4/5, and can add Shotter to Login Items.
+
+**Signing.** macOS ties Screen Recording permission to the app's signature.
+The build script signs with your first "Apple Development" (or "Developer ID
+Application") certificate, so permission survives rebuilds. Pick one
+explicitly with:
+
+```bash
+SHOTTER_SIGN_IDENTITY="Apple Development: Your Name (TEAMID)" make install
+```
+
+Without a certificate it signs ad-hoc and macOS asks again after each build.
+
+Other targets: `make run` (build and launch from ./build), `make test`,
+`make uninstall`, `make clean`.
+
+## Using it
+
+| Shortcut | Action |
+| --- | --- |
+| ⇧⌘4 | Capture area (click a window instead of dragging to capture the window) |
+| ⇧⌘5 | Capture window |
+| ⇧⌘3 | Capture fullscreen |
+| ⇧⌘6 | Capture previous area |
+| ⇧⌘2 | Capture text (OCR) to the clipboard |
+| ⇧⌘8 | Self-timer, then select an area |
+
+All shortcuts can be changed in Settings → Shortcuts.
+
+**While selecting:** hold Space to move the selection, Shift for a square,
+Option to draw from the center, arrow keys to nudge a point (Shift: 10),
+Return to capture the window under the pointer (or the screen), Esc to cancel.
+
+**Quick Access thumbnail:** hover for Copy / Save / Annotate / Pin, or use
+⌘C ⌘S ⌘E ⌘P ⌘W. Drag it into any app. Swipe it toward the edge to dismiss.
+Right-click for more.
+
+**Annotate:** V select · A arrow · R rectangle · F filled · E ellipse · L line ·
+T text · D pencil · M highlighter · C counter · P redact · H spotlight · K crop ·
+B background. ⇧⌘C copies and closes, ⌘S saves, ⌥⌘S saves to your folder,
+⌘Z undo, ⌘D duplicate. Drag the middle handle of an arrow to curve it.
+"Drag me" drags the result into any app.
+
+**Pin:** keeps a screenshot on top. Drag to move, scroll to resize, 1–9 for
+opacity, arrows to nudge, right-click → Lock to click through.
+
+**History:** menu bar → Capture History. Search finds text inside your
+screenshots.
+
+**URL scheme** for Raycast, Alfred or scripts: `shotter://capture-area`,
+`capture-window`, `capture-fullscreen`, `capture-previous`, `capture-text`,
+`self-timer?seconds=3`, `open-annotate?path=/path/to/image.png`, `pin-last`,
+`history`, `settings`.
+
+## Development
+
+- `Sources/ShotterCore`: pure logic (geometry, naming, commands, shortcuts), unit tested.
+- `Sources/Shotter`: the app (AppKit, ScreenCaptureKit, Vision).
+- `.claude/skills/verify-shotter`: drives the real app with real input and
+  collects evidence. See its `SKILL.md`.

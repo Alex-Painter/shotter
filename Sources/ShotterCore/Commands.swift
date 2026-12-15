@@ -11,6 +11,10 @@ public enum CaptureCommand: String, CaseIterable, Codable {
     case selfTimer = "self-timer"
     case openAnnotate = "open-annotate"
     case pinLast = "pin-last"
+    case history = "history"
+    case settings = "settings"
+    /// Writes a JSON status report (for scripts and the verification skill).
+    case status = "status"
 
     public var title: String {
         switch self {
@@ -22,6 +26,9 @@ public enum CaptureCommand: String, CaseIterable, Codable {
         case .selfTimer: return "Self-Timer (5 s, Fullscreen)"
         case .openAnnotate: return "Open Image in Annotator…"
         case .pinLast: return "Pin Last Capture"
+        case .history: return "Capture History…"
+        case .settings: return "Settings…"
+        case .status: return "Write Status"
         }
     }
 
