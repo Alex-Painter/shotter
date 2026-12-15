@@ -6,7 +6,7 @@ final class BackgroundPanel: NSView {
     private var fillButtons: [(BackgroundSettings.Fill, FillSwatch)] = []
     private var padding: NSSlider!
     private var radius: NSSlider!
-    private var shadow: NSSlider!
+    private var shadowSlider: NSSlider!
     private var aspect: NSPopUpButton!
 
     init(editor: AnnotateWindowController) {
@@ -51,10 +51,10 @@ final class BackgroundPanel: NSView {
 
         padding = slider(min: 0, max: 200, action: #selector(paddingChanged))
         radius = slider(min: 0, max: 40, action: #selector(radiusChanged))
-        shadow = slider(min: 0, max: 1, action: #selector(shadowChanged))
+        shadowSlider = slider(min: 0, max: 1, action: #selector(shadowChanged))
         stack.addArrangedSubview(header("Padding")); stack.addArrangedSubview(padding)
         stack.addArrangedSubview(header("Corner radius")); stack.addArrangedSubview(radius)
-        stack.addArrangedSubview(header("Shadow")); stack.addArrangedSubview(shadow)
+        stack.addArrangedSubview(header("Shadow")); stack.addArrangedSubview(shadowSlider)
 
         stack.addArrangedSubview(header("Aspect ratio"))
         aspect = NSPopUpButton(frame: .zero, pullsDown: false)
@@ -62,7 +62,7 @@ final class BackgroundPanel: NSView {
         aspect.target = self
         aspect.action = #selector(aspectChanged)
         stack.addArrangedSubview(aspect)
-        for v in [padding!, radius!, shadow!, aspect!] as [NSView] { v.widthAnchor.constraint(equalToConstant: 220).isActive = true }
+        for v in [padding!, radius!, shadowSlider!, aspect!] as [NSView] { v.widthAnchor.constraint(equalToConstant: 220).isActive = true }
         sync()
     }
 
@@ -84,7 +84,7 @@ final class BackgroundPanel: NSView {
         for (f, btn) in fillButtons { btn.isSelected = f == b.fill }
         padding?.doubleValue = Double(b.padding)
         radius?.doubleValue = Double(b.cornerRadius)
-        shadow?.doubleValue = Double(b.shadow)
+        shadowSlider?.doubleValue = Double(b.shadow)
         aspect?.selectItem(at: BackgroundSettings.Aspect.allCases.firstIndex(of: b.aspect) ?? 0)
     }
 
@@ -102,7 +102,7 @@ final class BackgroundPanel: NSView {
     private func setFill(_ fill: BackgroundSettings.Fill) { change { $0.fill = fill } }
     @objc private func paddingChanged() { change { $0.padding = CGFloat(padding.doubleValue.rounded()) } }
     @objc private func radiusChanged() { change { $0.cornerRadius = CGFloat(radius.doubleValue.rounded()) } }
-    @objc private func shadowChanged() { change { $0.shadow = CGFloat(shadow.doubleValue) } }
+    @objc private func shadowChanged() { change { $0.shadow = CGFloat(shadowSlider.doubleValue) } }
     @objc private func aspectChanged() { change { $0.aspect = BackgroundSettings.Aspect.allCases[aspect.indexOfSelectedItem] } }
 }
 

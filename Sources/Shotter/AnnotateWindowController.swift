@@ -506,7 +506,7 @@ final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
 
     @objc func delete(_ sender: Any?) { canvas.deleteSelection() }
 
-    @objc func selectAll(_ sender: Any?) {
+    @objc override func selectAll(_ sender: Any?) {
         // One selection at a time: select the topmost object.
         canvas.selection = state.annotations.last?.id
     }
