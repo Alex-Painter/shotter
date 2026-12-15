@@ -42,14 +42,83 @@ final class CanvasView: NSView, NSTextViewDelegate {
 
     // MARK: Geometry
 
-    /// View scale and offset that fit the whole output in the view.
-    /// Never larger than the capture's real (point) size.
-    private var fit: (k: CGFloat, offset: CGPoint) {
+    /// Zoom as view points per document pixel; nil fits the whole image.
+    private(set) var zoom: CGFloat? { didSet { clampPan(); needsDisplay = true; editor.zoomChanged() } }
+    /// How far the zoomed image is scrolled, in view points.
+    private var pan = CGPoint.zero
+
+    /// The scale that fits the whole output in the view, never larger than
+    /// the capture's real (point) size.
+    private var fitK: CGFloat {
         let (size, _) = renderer.layout(state)
         let avail = bounds.insetBy(dx: 28, dy: 28)
-        let k = min(1 / renderer.scale, SelectionGeometry.fitScale(content: size, container: avail.size) )
+        return min(1 / renderer.scale, SelectionGeometry.fitScale(content: size, container: avail.size))
+    }
+
+    /// Zoom relative to the image's real size (1 = 100%).
+    var zoomPercent: Int { Int(((zoom ?? fitK) * renderer.scale * 100).rounded()) }
+
+    /// View scale and offset of the output: fitted and centered, or zoomed
+    /// and panned (centered on any axis that still fits).
+    private var fit: (k: CGFloat, offset: CGPoint) {
+        let (size, _) = renderer.layout(state)
+        let k = zoom ?? fitK
         let w = size.width * k, h = size.height * k
-        return (k, CGPoint(x: (bounds.width - w) / 2, y: (bounds.height - h) / 2))
+        var off = CGPoint(x: (bounds.width - w) / 2, y: (bounds.height - h) / 2)
+        if zoom != nil {
+            if w > bounds.width - 40 { off.x = 20 - pan.x }
+            if h > bounds.height - 40 { off.y = 20 - pan.y }
+        }
+        return (k, off)
+    }
+
+    private func clampPan() {
+        let (size, _) = renderer.layout(state)
+        let k = zoom ?? fitK
+        pan.x = max(0, min(pan.x, size.width * k - bounds.width + 40))
+        pan.y = max(0, min(pan.y, size.height * k - bounds.height + 40))
+    }
+
+    /// Zoom by `factor`, keeping the document point under `anchor` (view
+    /// coordinates) where it is.
+    func zoom(by factor: CGFloat, around anchor: CGPoint? = nil) {
+        let a = anchor ?? CGPoint(x: bounds.midX, y: bounds.midY)
+        let doc = docPoint(a)
+        let k = max(0.05 / renderer.scale, min(8 / renderer.scale, (zoom ?? fitK) * factor))
+        if abs(k - fitK) < 0.001 || (zoom == nil && factor == 1) { zoom = nil; pan = .zero; return }
+        zoom = k
+        // Pan so `doc` sits under `a` again.
+        let v = viewPoint(doc)
+        pan.x += v.x - a.x
+        pan.y += v.y - a.y
+        clampPan()
+        needsDisplay = true
+    }
+
+    func zoomToFit() { pan = .zero; zoom = nil }
+    func zoomToActualSize() { setZoom(1 / renderer.scale) }
+    private func setZoom(_ k: CGFloat) { zoom(by: k / (zoom ?? fitK)) }
+
+    override func magnify(with event: NSEvent) {
+        zoom(by: 1 + event.magnification, around: convert(event.locationInWindow, from: nil))
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        if event.modifierFlags.contains(.command) || event.modifierFlags.contains(.option) {
+            let f = 1 + (event.hasPreciseScrollingDeltas ? event.scrollingDeltaY * 0.01 : event.scrollingDeltaY * 0.08)
+            zoom(by: max(0.5, min(2, f)), around: convert(event.locationInWindow, from: nil))
+            return
+        }
+        guard zoom != nil else { return super.scrollWheel(with: event) }
+        pan.x -= event.scrollingDeltaX * (event.hasPreciseScrollingDeltas ? 1 : 8)
+        pan.y -= event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1 : 8)
+        clampPan()
+        needsDisplay = true
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        clampPan()
     }
 
     /// Document (image pixel) point for a view point.
@@ -319,7 +388,8 @@ final class CanvasView: NSView, NSTextViewDelegate {
     override func mouseUp(with event: NSEvent) {
         defer { interaction = .idle; needsDisplay = true }
         switch interaction {
-        case .drawing(let a):
+        case .drawing(var a):
+            if a.kind == .highlighter { a = editor.snapHighlighter(a) }
             let big: Bool
             if a.isFreehand { big = a.points.count > 1 || a.kind == .pencil }
             else if a.isLineBased { big = hypot(a.end.x - a.start.x, a.end.y - a.start.y) > 4 / fit.k }
@@ -355,6 +425,10 @@ final class CanvasView: NSView, NSTextViewDelegate {
         if flags.isEmpty, let ch = event.charactersIgnoringModifiers?.lowercased().first,
            let tool = Tool.allCases.first(where: { $0.key == ch }) {
             editor.setTool(tool)
+            return
+        }
+        if flags.isEmpty, event.charactersIgnoringModifiers?.lowercased() == "i" {
+            editor.pickScreenColor(nil)
             return
         }
         if flags.isEmpty, event.charactersIgnoringModifiers?.lowercased() == "b" {

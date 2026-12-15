@@ -113,6 +113,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menu.addItem(.separator())
         menu.addItem(item(.captureText))
+        menu.addItem(item(.pickColor))
         menu.addItem(.separator())
         menu.addItem(item(.openAnnotate))
         menu.addItem(item(.annotateClipboard))
@@ -224,6 +225,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         image.addItem(withTitle: "Pin to Screen", action: #selector(AnnotateWindowController.pinImage(_:)), keyEquivalent: "p")
         imageItem.submenu = image
         main.addItem(imageItem)
+
+        let viewItem = NSMenuItem()
+        let view = NSMenu(title: "View")
+        view.addItem(withTitle: "Zoom In", action: #selector(AnnotateWindowController.zoomIn(_:)), keyEquivalent: "+")
+        view.addItem(withTitle: "Zoom Out", action: #selector(AnnotateWindowController.zoomOut(_:)), keyEquivalent: "-")
+        view.addItem(withTitle: "Zoom to Fit", action: #selector(AnnotateWindowController.zoomToFit(_:)), keyEquivalent: "0")
+        view.addItem(withTitle: "Actual Size", action: #selector(AnnotateWindowController.zoomToActualSize(_:)), keyEquivalent: "1")
+        viewItem.submenu = view
+        main.addItem(viewItem)
 
         let windowItem = NSMenuItem()
         let window = NSMenu(title: "Window")

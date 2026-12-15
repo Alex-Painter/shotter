@@ -69,6 +69,8 @@ final class CaptureCoordinator {
             DesktopIconHider.shared.toggle()
         case .restoreRecent:
             QuickAccessController.shared.restoreRecentlyClosed()
+        case .pickColor:
+            ColorPicker.pickToClipboard()
         case .status:
             StatusReport.write(to: parameters["path"])
         }

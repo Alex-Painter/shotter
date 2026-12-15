@@ -60,6 +60,9 @@ final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
     private var toolButtons: [Tool: NSButton] = [:]
     private var swatches: [SwatchButton] = []
     private var colorWell: NSColorWell!
+    private var favoritesStack: NSStackView!
+    private var favoriteSwatches: [SwatchButton] = []
+    private var favoritesObserver: Any?
     private var sizeControl: NSSegmentedControl!
     private var stylePopup: NSPopUpButton!
     private var strengthSlider: NSSlider!
@@ -140,6 +143,26 @@ final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
         colorWell.toolTip = "Custom color"
         colorWell.widthAnchor.constraint(equalToConstant: 30).isActive = true
         top.addArrangedSubview(colorWell)
+        let picker = NSButton(image: NSImage(systemSymbolName: "eyedropper", accessibilityDescription: "Pick a color from the screen")!,
+                              target: self, action: #selector(pickScreenColor(_:)))
+        picker.bezelStyle = .texturedRounded
+        picker.isBordered = false
+        picker.toolTip = "Pick a color from the screen (I)"
+        picker.widthAnchor.constraint(equalToConstant: 22).isActive = true
+        top.addArrangedSubview(picker)
+        favoritesStack = NSStackView()
+        favoritesStack.spacing = 0
+        top.addArrangedSubview(favoritesStack)
+        let addFav = NSButton(image: NSImage(systemSymbolName: "star", accessibilityDescription: "Save color")!,
+                              target: self, action: #selector(addFavoriteColor(_:)))
+        addFav.isBordered = false
+        addFav.toolTip = "Save the current color to your favorites (right-click a favorite to remove it)"
+        addFav.widthAnchor.constraint(equalToConstant: 20).isActive = true
+        top.addArrangedSubview(addFav)
+        rebuildFavorites()
+        favoritesObserver = NotificationCenter.default.addObserver(forName: FavoriteColors.changed, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.rebuildFavorites() }
+        }
         top.addArrangedSubview(separator())
 
         sizeControl = NSSegmentedControl(labels: ["S", "M", "L"], trackingMode: .selectOne, target: self, action: #selector(sizeChanged(_:)))
@@ -275,8 +298,16 @@ final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
         guard infoLabel != nil else { return }
         let (size, _) = renderer.layout(state)
         let s = renderer.scale
-        infoLabel.stringValue = "\(Int(size.width / s)) × \(Int(size.height / s)) pt" + (s > 1 ? "  @\(Int(s))x" : "")
+        let zoom = canvas.map { "  ·  \($0.zoomPercent)%" } ?? ""
+        infoLabel.stringValue = "\(Int(size.width / s)) × \(Int(size.height / s)) pt" + (s > 1 ? "  @\(Int(s))x" : "") + zoom
     }
+
+    func zoomChanged() { updateInfo() }
+
+    @objc func zoomIn(_ sender: Any?) { canvas.zoom(by: 1.25) }
+    @objc func zoomOut(_ sender: Any?) { canvas.zoom(by: 0.8) }
+    @objc func zoomToFit(_ sender: Any?) { canvas.zoomToFit() }
+    @objc func zoomToActualSize(_ sender: Any?) { canvas.zoomToActualSize() }
 
     // MARK: Tool settings
 
@@ -304,7 +335,48 @@ final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
         return a
     }
 
+    /// Text lines in the base image, found once when the highlighter is
+    /// first picked, so strokes can snap to them.
+    private(set) var textLines: [CGRect] = []
+    private var textLinesFor: ObjectIdentifier?
+
+    private func loadTextLines() {
+        let base = state.base
+        let id = ObjectIdentifier(base)
+        guard textLinesFor != id else { return }
+        textLinesFor = id
+        Task { @MainActor in
+            let boxes = await TextRecognizer.lineBoxes(base)
+            if ObjectIdentifier(self.state.base) == id { self.textLines = boxes }
+        }
+    }
+
+    /// A roughly horizontal highlighter stroke over a line of text becomes
+    /// a straight bar exactly as tall as the text, as in CleanShot.
+    func snapHighlighter(_ a: Annotation) -> Annotation {
+        guard a.kind == .highlighter, a.points.count >= 2, !textLines.isEmpty else { return a }
+        let xs = a.points.map(\.x), ys = a.points.map(\.y)
+        guard let minX = xs.min(), let maxX = xs.max(), let minY = ys.min(), let maxY = ys.max() else { return a }
+        let width = maxX - minX
+        guard width > a.lineWidth, maxY - minY < max(a.lineWidth, width * 0.25) else { return a }
+        let midY = ys.reduce(0, +) / CGFloat(ys.count)
+        let stroke = CGRect(x: minX, y: midY - a.lineWidth / 2, width: width, height: a.lineWidth)
+        let hits = textLines.filter { line in
+            line.insetBy(dx: 0, dy: -line.height * 0.25).contains(CGPoint(x: line.midX, y: midY))
+                && line.minX < stroke.maxX && line.maxX > stroke.minX
+        }
+        guard let first = hits.min(by: { abs($0.midY - midY) < abs($1.midY - midY) }) else { return a }
+        // Lines on the same row (Vision may split them) are joined.
+        let row = hits.filter { abs($0.midY - first.midY) < first.height * 0.4 }.reduce(first) { $0.union($1) }
+        var out = a
+        let pad = row.height * 0.12
+        out.lineWidth = row.height + pad * 2
+        out.points = [CGPoint(x: max(minX, row.minX - pad), y: row.midY), CGPoint(x: min(maxX, row.maxX + pad), y: row.midY)]
+        return out
+    }
+
     func setTool(_ t: Tool) {
+        if t == .highlighter { loadTextLines() }
         canvas?.commitTextEditing()
         if tool == .crop && t != .crop { canvas?.applyCrop() }
         tool = t
@@ -337,6 +409,39 @@ final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
 
     private func updateSwatches() {
         for (i, s) in swatches.enumerated() { s.isSelected = customColor == nil && i == colorIndex }
+        for s in favoriteSwatches { s.isSelected = customColor.map { $0.isClose(to: s.color) } ?? false }
+    }
+
+    private func setCustomColor(_ c: NSColor) {
+        customColor = c
+        colorWell.color = c
+        updateSwatches()
+        applyToSelection { $0.color = c }
+    }
+
+    @objc func pickScreenColor(_ sender: Any?) {
+        ColorPicker.pick { [weak self] c in
+            self?.setCustomColor(c)
+            self?.window?.makeKeyAndOrderFront(nil)
+            self?.window?.makeFirstResponder(self?.canvas)
+        }
+    }
+
+    @objc private func addFavoriteColor(_ sender: Any?) {
+        FavoriteColors.add(currentColor)
+        window?.makeFirstResponder(canvas)
+    }
+
+    private func rebuildFavorites() {
+        favoriteSwatches.forEach { $0.removeFromSuperview() }
+        favoriteSwatches = FavoriteColors.all.map { c in
+            let s = SwatchButton(color: c) { [weak self] in self?.setCustomColor(c); self?.window?.makeFirstResponder(self?.canvas) }
+            s.toolTip = "\(c.hexString) (favorite)"
+            s.onRemove = { FavoriteColors.remove(c) }
+            return s
+        }
+        favoriteSwatches.forEach { favoritesStack.addArrangedSubview($0) }
+        updateSwatches()
     }
 
     @objc private func sizeChanged(_ sender: NSSegmentedControl) {
@@ -863,6 +968,10 @@ final class EditorWindow: NSWindow {
         case ([.command, .shift], "i"): c.addNewScreenshot(nil); return true
         case ([.command, .shift], "t"): c.copyText(nil); return true
         case ([.command], "w"): close(); return true
+        case ([.command], "="), ([.command], "+"), ([.command, .shift], "="), ([.command, .shift], "+"): c.zoomIn(nil); return true
+        case ([.command], "-"): c.zoomOut(nil); return true
+        case ([.command], "0"): c.zoomToFit(nil); return true
+        case ([.command], "1"): c.zoomToActualSize(nil); return true
         default: return super.performKeyEquivalent(with: event)
         }
     }
@@ -870,7 +979,16 @@ final class EditorWindow: NSWindow {
 
 /// Round color swatch in the editor toolbar.
 final class SwatchButton: NSButton {
-    private let color: NSColor
+    let color: NSColor
+    /// Set for favorites: right-click offers to remove it.
+    var onRemove: (() -> Void)?
+
+    override func rightMouseDown(with event: NSEvent) {
+        guard let onRemove else { return super.rightMouseDown(with: event) }
+        let m = NSMenu()
+        m.addItem(ClosureMenuItem(title: "Remove from Favorites", action: onRemove))
+        NSMenu.popUpContextMenu(m, with: event, for: self)
+    }
     private let handler: () -> Void
     var isSelected = false { didSet { needsDisplay = true } }
 

@@ -64,6 +64,26 @@ enum TextRecognizer {
         return out.joined(separator: "\n")
     }
 
+    /// Text line rectangles in image pixels (top-left origin), for the
+    /// highlighter to snap to.
+    static func lineBoxes(_ image: CGImage) async -> [CGRect] {
+        await withCheckedContinuation { cont in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let req = VNRecognizeTextRequest()
+                req.recognitionLevel = .fast
+                req.usesLanguageCorrection = false
+                let handler = VNImageRequestHandler(cgImage: image, options: [:])
+                try? handler.perform([req])
+                let w = CGFloat(image.width), h = CGFloat(image.height)
+                let boxes = (req.results ?? []).map { o in
+                    CGRect(x: o.boundingBox.minX * w, y: (1 - o.boundingBox.maxY) * h,
+                           width: o.boundingBox.width * w, height: o.boundingBox.height * h)
+                }
+                cont.resume(returning: boxes)
+            }
+        }
+    }
+
     @MainActor
     static func recognizeAndCopy(_ image: CGImage) {
         Task { @MainActor in

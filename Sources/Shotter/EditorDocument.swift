@@ -197,7 +197,8 @@ final class Renderer {
             ctx.setBlendMode(.multiply)
             ctx.setStrokeColor(a.color.withAlphaComponent(0.5).cgColor)
             ctx.setLineWidth(a.lineWidth)
-            ctx.setLineCap(.square)
+            // Straight bars (snapped to text, or Shift) end flush.
+            ctx.setLineCap(a.points.count == 2 ? .butt : .square)
             ctx.addPath(Renderer.smoothPath(a.points))
             ctx.strokePath()
         case .text:
