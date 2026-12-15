@@ -1,0 +1,212 @@
+import AppKit
+import ShotterCore
+
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private var statusItem: NSStatusItem!
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        buildMainMenu()
+        buildStatusItem()
+
+        HotKeyManager.shared.onCommand = { cmd in
+            MainActor.assumeIsolated { CaptureCoordinator.shared.run(cmd) }
+        }
+        HotKeyManager.shared.registerAll()
+        NotificationCenter.default.addObserver(forName: .shortcutsChanged, object: nil, queue: .main) { _ in
+            HotKeyManager.shared.registerAll()
+        }
+        _ = HistoryStore.shared
+
+        if !Settings.shared.hasCompletedOnboarding || !ScreenCapturer.hasPermission {
+            OnboardingWindowController.show()
+        }
+        if ProcessInfo.processInfo.arguments.contains("--verify-ready") {
+            // Lets the verification skill know launch finished.
+            NSLog("shotter: ready")
+        }
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls {
+            if let cmd = URLCommand(url: url) {
+                MainActor.assumeIsolated { CaptureCoordinator.shared.run(cmd.command, parameters: cmd.parameters) }
+            } else if url.isFileURL, let c = Capture.load(from: url) {
+                MainActor.assumeIsolated { _ = AnnotateWindowController.open(c) }
+            }
+        }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        // Opening the app again (from Finder or Spotlight) shows Settings,
+        // like other menu bar apps.
+        SettingsWindowController.show()
+        return false
+    }
+
+    // MARK: Menu bar icon
+
+    private func buildStatusItem() {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        if let button = statusItem.button {
+            button.image = NSImage(systemSymbolName: "camera.viewfinder", accessibilityDescription: "Shotter")
+            button.image?.isTemplate = true
+            button.setAccessibilityIdentifier("shotter.statusItem")
+        }
+        let menu = NSMenu()
+        menu.delegate = self
+        statusItem.menu = menu
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        func item(_ cmd: CaptureCommand) -> NSMenuItem {
+            let i = ClosureMenuItem(title: cmd.title) {
+                // Let the menu close before the screen freezes.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    MainActor.assumeIsolated { CaptureCoordinator.shared.run(cmd) }
+                }
+            }
+            if let s = Settings.shared.shortcut(for: cmd) {
+                i.title = cmd.title
+                let cocoa = cocoaModifiers(s.modifiers)
+                if let key = keyEquivalent(for: s.keyCode) {
+                    i.keyEquivalent = key
+                    i.keyEquivalentModifierMask = cocoa
+                }
+            }
+            i.setAccessibilityIdentifier("shotter.menu.\(cmd.rawValue)")
+            return i
+        }
+        for c in [CaptureCommand.captureArea, .captureWindow, .captureFullscreen, .capturePrevious, .selfTimer] { menu.addItem(item(c)) }
+        menu.addItem(.separator())
+        menu.addItem(item(.captureText))
+        menu.addItem(.separator())
+        menu.addItem(item(.openAnnotate))
+        menu.addItem(ClosureMenuItem(title: "Capture History…") { HistoryWindowController.show() })
+        let restore = ClosureMenuItem(title: "Restore Recently Closed") { MainActor.assumeIsolated { QuickAccessController.shared.restoreRecentlyClosed() } }
+        restore.isEnabled = MainActor.assumeIsolated { !QuickAccessController.shared.recentlyClosed.isEmpty }
+        menu.addItem(restore)
+        if !PinWindow.all.isEmpty {
+            menu.addItem(ClosureMenuItem(title: "Unlock Pinned Screenshots") { PinWindow.unlockAll() })
+            menu.addItem(ClosureMenuItem(title: "Close All Pins") { PinWindow.closeAll() })
+        }
+        menu.addItem(.separator())
+        let hide = ClosureMenuItem(title: "Hide Desktop Icons While Capturing") { Settings.shared.hideDesktopIcons.toggle() }
+        hide.state = Settings.shared.hideDesktopIcons ? .on : .off
+        menu.addItem(hide)
+        menu.addItem(.separator())
+        let settings = ClosureMenuItem(title: "Settings…", keyEquivalent: ",") { SettingsWindowController.show() }
+        menu.addItem(settings)
+        if !HotKeyManager.shared.failed.isEmpty || !ScreenCapturer.hasPermission {
+            menu.addItem(ClosureMenuItem(title: "Finish Setup…") { OnboardingWindowController.show() })
+        }
+        menu.addItem(ClosureMenuItem(title: "Quit Shotter", keyEquivalent: "q") { NSApp.terminate(nil) })
+    }
+
+    private func cocoaModifiers(_ carbon: UInt32) -> NSEvent.ModifierFlags {
+        var f: NSEvent.ModifierFlags = []
+        if carbon & Shortcut.cmd != 0 { f.insert(.command) }
+        if carbon & Shortcut.shift != 0 { f.insert(.shift) }
+        if carbon & Shortcut.option != 0 { f.insert(.option) }
+        if carbon & Shortcut.control != 0 { f.insert(.control) }
+        return f
+    }
+
+    private func keyEquivalent(for code: UInt32) -> String? {
+        let name = Shortcut.keyName(code)
+        return name.count == 1 ? name.lowercased() : nil
+    }
+
+    // MARK: Main menu (shown while an editor or settings window is open)
+
+    private func buildMainMenu() {
+        let main = NSMenu()
+
+        let appItem = NSMenuItem()
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "About Shotter", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        appMenu.addItem(ClosureMenuItem(title: "Settings…", keyEquivalent: ",") { SettingsWindowController.show() })
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Hide Shotter", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(withTitle: "Quit Shotter", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appItem.submenu = appMenu
+        main.addItem(appItem)
+
+        let fileItem = NSMenuItem()
+        let file = NSMenu(title: "File")
+        file.addItem(withTitle: "Open Image…", action: #selector(openImage(_:)), keyEquivalent: "o")
+        file.addItem(withTitle: "Add Image From File…", action: #selector(AnnotateWindowController.addImageFromFile(_:)), keyEquivalent: "i")
+        file.addItem(.separator())
+        file.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        file.addItem(withTitle: "Save As…", action: #selector(AnnotateWindowController.saveDocumentAs(_:)), keyEquivalent: "s")
+        let quick = NSMenuItem(title: "Save to Folder", action: #selector(AnnotateWindowController.quickSave(_:)), keyEquivalent: "s")
+        quick.keyEquivalentModifierMask = [.command, .option]
+        file.addItem(quick)
+        fileItem.submenu = file
+        main.addItem(fileItem)
+
+        let editItem = NSMenuItem()
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        let redo = NSMenuItem(title: "Redo", action: Selector(("redo:")), keyEquivalent: "z")
+        redo.keyEquivalentModifierMask = [.command, .shift]
+        edit.addItem(redo)
+        edit.addItem(.separator())
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Duplicate", action: #selector(AnnotateWindowController.duplicate(_:)), keyEquivalent: "d")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = edit
+        main.addItem(editItem)
+
+        let imageItem = NSMenuItem()
+        let image = NSMenu(title: "Image")
+        image.addItem(withTitle: "Rotate Right", action: #selector(AnnotateWindowController.rotateRight(_:)), keyEquivalent: "r")
+        let rl = NSMenuItem(title: "Rotate Left", action: #selector(AnnotateWindowController.rotateLeft(_:)), keyEquivalent: "r")
+        rl.keyEquivalentModifierMask = [.command, .shift]
+        image.addItem(rl)
+        image.addItem(withTitle: "Flip Horizontal", action: #selector(AnnotateWindowController.flipHorizontal(_:)), keyEquivalent: "")
+        image.addItem(withTitle: "Flip Vertical", action: #selector(AnnotateWindowController.flipVertical(_:)), keyEquivalent: "")
+        image.addItem(.separator())
+        let ocr = NSMenuItem(title: "Copy Text in Image", action: #selector(AnnotateWindowController.copyText(_:)), keyEquivalent: "t")
+        ocr.keyEquivalentModifierMask = [.command, .shift]
+        image.addItem(ocr)
+        image.addItem(withTitle: "Pin to Screen", action: #selector(AnnotateWindowController.pinImage(_:)), keyEquivalent: "p")
+        imageItem.submenu = image
+        main.addItem(imageItem)
+
+        let windowItem = NSMenuItem()
+        let window = NSMenu(title: "Window")
+        window.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windowItem.submenu = window
+        main.addItem(windowItem)
+        NSApp.windowsMenu = window
+
+        NSApp.mainMenu = main
+    }
+
+    @objc private func openImage(_ sender: Any?) {
+        MainActor.assumeIsolated { CaptureCoordinator.shared.openImageForAnnotation() }
+    }
+}
+
+/// Shotter lives in the menu bar (no Dock icon) but becomes a regular app
+/// while an editor, history or settings window is open, so it gets a menu
+/// bar, ⌘-Tab and normal window focus.
+enum AppPolicy {
+    private static var count = 0
+    static func windowOpened() {
+        count += 1
+        if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
+    }
+    static func windowClosed() {
+        count = max(0, count - 1)
+        if count == 0 {
+            DispatchQueue.main.async {
+                if count == 0 { NSApp.setActivationPolicy(.accessory) }
+            }
+        }
+    }
+}

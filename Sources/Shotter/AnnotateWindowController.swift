@@ -1,0 +1,740 @@
+import AppKit
+import ShotterCore
+
+/// The annotation editor window.
+final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
+    private static var open: [AnnotateWindowController] = []
+
+    @discardableResult
+    static func open(_ capture: Capture) -> AnnotateWindowController {
+        let c = AnnotateWindowController(capture: capture)
+        open.append(c)
+        AppPolicy.windowOpened()
+        c.showWindow(nil)
+        c.window?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        c.window?.makeFirstResponder(c.canvas)
+        return c
+    }
+
+    let capture: Capture
+    let renderer: Renderer
+    var state: EditorState { didSet { canvas.needsDisplay = true; updateInfo() } }
+    private let undoStack = UndoManager()
+    private var pendingChange: EditorState?
+
+    private(set) var tool: Tool = .arrow
+    private var colorIndex: Int { didSet { UserDefaults.standard.set(colorIndex, forKey: "Editor.ColorIndex") } }
+    private var customColor: NSColor?
+    private var sizeIndex: Int { didSet { UserDefaults.standard.set(sizeIndex, forKey: "Editor.SizeIndex") } }
+    private var arrowStyle = ArrowStyle(rawValue: UserDefaults.standard.string(forKey: "Editor.ArrowStyle") ?? "") ?? .tapered
+    private var textStyle = TextStyle(rawValue: UserDefaults.standard.string(forKey: "Editor.TextStyle") ?? "") ?? .outlined
+    private var redactStyle = RedactStyle(rawValue: UserDefaults.standard.string(forKey: "Editor.RedactStyle") ?? "") ?? .pixelate
+
+    private(set) var canvas: CanvasView!
+    private var toolButtons: [Tool: NSButton] = [:]
+    private var swatches: [SwatchButton] = []
+    private var colorWell: NSColorWell!
+    private var sizeControl: NSSegmentedControl!
+    private var stylePopup: NSPopUpButton!
+    private var infoLabel: NSTextField!
+    private var backgroundPanel: BackgroundPanel!
+    private var backgroundButton: NSButton!
+
+    init(capture: Capture) {
+        self.capture = capture
+        renderer = Renderer(scale: capture.scale)
+        state = EditorState(base: capture.image, canvas: CGRect(x: 0, y: 0, width: capture.image.width, height: capture.image.height))
+        colorIndex = UserDefaults.standard.object(forKey: "Editor.ColorIndex") as? Int ?? 0
+        sizeIndex = UserDefaults.standard.object(forKey: "Editor.SizeIndex") as? Int ?? 1
+
+        let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let pt = capture.pointSize
+        let chromeH: CGFloat = 52 + 48 + 28
+        let w = min(max(pt.width + 80, 760), screen.width * 0.9)
+        let h = min(max(pt.height + chromeH + 60, 480), screen.height * 0.9)
+        let win = EditorWindow(contentRect: NSRect(x: 0, y: 0, width: w, height: h),
+                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                               backing: .buffered, defer: false)
+        win.titlebarAppearsTransparent = true
+        win.titleVisibility = .hidden
+        win.title = "Shotter — Annotate"
+        win.minSize = NSSize(width: 720, height: 420)
+        win.isReleasedWhenClosed = false
+        win.appearance = NSAppearance(named: .darkAqua)
+        win.center()
+        super.init(window: win)
+        win.delegate = self
+        buildUI()
+        setTool(Tool(rawValue: UserDefaults.standard.string(forKey: "Editor.Tool") ?? "") ?? .arrow)
+        updateInfo()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    // MARK: UI
+
+    private func buildUI() {
+        guard let content = window?.contentView else { return }
+        canvas = CanvasView(editor: self)
+
+        // Top bar: tools, colors, size, style, background, undo/redo.
+        let top = NSStackView()
+        top.orientation = .horizontal
+        top.spacing = 2
+        top.edgeInsets = NSEdgeInsets(top: 0, left: 78, bottom: 0, right: 12) // clear the traffic lights
+        let tools: [Tool] = [.select, .arrow, .rectangle, .filledRectangle, .ellipse, .line, .text, .pencil, .highlighter, .counter, .redact, .spotlight, .crop]
+        for t in tools {
+            let b = NSButton(image: NSImage(systemSymbolName: t.symbol, accessibilityDescription: t.title)!, target: self, action: #selector(toolClicked(_:)))
+            b.setButtonType(.pushOnPushOff)
+            b.bezelStyle = .texturedRounded
+            b.isBordered = true
+            b.toolTip = "\(t.title) (\(String(t.key).uppercased()))"
+            b.setAccessibilityLabel(t.title)
+            b.identifier = NSUserInterfaceItemIdentifier("tool.\(t.rawValue)")
+            b.widthAnchor.constraint(equalToConstant: 32).isActive = true
+            toolButtons[t] = b
+            top.addArrangedSubview(b)
+            if t == .select || t == .crop { top.setCustomSpacing(10, after: b) }
+        }
+        top.addArrangedSubview(separator())
+
+        for (i, c) in Palette.colors.enumerated() {
+            let s = SwatchButton(color: c) { [weak self] in self?.pickColor(i) }
+            s.toolTip = "Color"
+            swatches.append(s)
+            top.addArrangedSubview(s)
+        }
+        colorWell = NSColorWell(style: .minimal)
+        colorWell.target = self
+        colorWell.action = #selector(customColorPicked(_:))
+        colorWell.toolTip = "Custom color"
+        colorWell.widthAnchor.constraint(equalToConstant: 30).isActive = true
+        top.addArrangedSubview(colorWell)
+        top.addArrangedSubview(separator())
+
+        sizeControl = NSSegmentedControl(labels: ["S", "M", "L"], trackingMode: .selectOne, target: self, action: #selector(sizeChanged(_:)))
+        sizeControl.selectedSegment = sizeIndex
+        sizeControl.toolTip = "Size"
+        top.addArrangedSubview(sizeControl)
+
+        stylePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+        stylePopup.target = self
+        stylePopup.action = #selector(styleChanged(_:))
+        stylePopup.widthAnchor.constraint(equalToConstant: 130).isActive = true
+        top.addArrangedSubview(stylePopup)
+
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        top.addArrangedSubview(spacer)
+
+        backgroundButton = NSButton(title: "Background", image: NSImage(systemSymbolName: "square.on.square.squareshape.controlhandles", accessibilityDescription: nil) ?? NSImage(),
+                                    target: self, action: #selector(toggleBackgroundPanelAction))
+        backgroundButton.setButtonType(.pushOnPushOff)
+        backgroundButton.bezelStyle = .texturedRounded
+        backgroundButton.toolTip = "Background (B)"
+        top.addArrangedSubview(backgroundButton)
+        let undoB = NSButton(image: NSImage(systemSymbolName: "arrow.uturn.backward", accessibilityDescription: "Undo")!, target: self, action: #selector(undo(_:)))
+        undoB.bezelStyle = .texturedRounded
+        undoB.toolTip = "Undo (⌘Z)"
+        let redoB = NSButton(image: NSImage(systemSymbolName: "arrow.uturn.forward", accessibilityDescription: "Redo")!, target: self, action: #selector(redo(_:)))
+        redoB.bezelStyle = .texturedRounded
+        redoB.toolTip = "Redo (⇧⌘Z)"
+        top.addArrangedSubview(undoB)
+        top.addArrangedSubview(redoB)
+
+        // Bottom bar: drag handle, info, actions.
+        let bottom = NSStackView()
+        bottom.orientation = .horizontal
+        bottom.spacing = 8
+        bottom.edgeInsets = NSEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
+        let drag = DragHandleView { [weak self] in self?.exportedFileURL() }
+        drag.onDragEnded = { [weak self] dropped in if dropped { self?.closeAfterExport() } }
+        bottom.addArrangedSubview(drag)
+        infoLabel = NSTextField(labelWithString: "")
+        infoLabel.textColor = .secondaryLabelColor
+        infoLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        bottom.addArrangedSubview(infoLabel)
+        let spacer2 = NSView()
+        spacer2.setContentHuggingPriority(.init(1), for: .horizontal)
+        bottom.addArrangedSubview(spacer2)
+        let rotate = NSButton(image: NSImage(systemSymbolName: "rotate.right", accessibilityDescription: "Rotate")!, target: self, action: #selector(rotateRight(_:)))
+        rotate.bezelStyle = .texturedRounded
+        rotate.toolTip = "Rotate right (⌘R)"
+        let ocr = NSButton(title: "Copy Text", target: self, action: #selector(copyText(_:)))
+        ocr.bezelStyle = .texturedRounded
+        ocr.toolTip = "Recognize text in the image and copy it (⌘⇧T)"
+        let pin = NSButton(title: "Pin", target: self, action: #selector(pinImage(_:)))
+        pin.bezelStyle = .texturedRounded
+        pin.toolTip = "Pin to screen (⌘P)"
+        let save = NSButton(title: "Save", target: self, action: #selector(saveDocument(_:)))
+        save.bezelStyle = .texturedRounded
+        save.toolTip = "Save As… (⌘S). Hold ⌥ to save straight to your folder."
+        let copy = NSButton(title: "Copy", target: self, action: #selector(copyImageAndClose(_:)))
+        copy.bezelStyle = .texturedRounded
+        copy.keyEquivalent = ""
+        copy.toolTip = "Copy and close (⌘⇧C, or ⌘C with nothing selected)"
+        [rotate, ocr, pin, save, copy].forEach { bottom.addArrangedSubview($0) }
+
+        backgroundPanel = BackgroundPanel(editor: self)
+        backgroundPanel.isHidden = true
+
+        for v in [top, canvas!, bottom, backgroundPanel!] as [NSView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            content.addSubview(v)
+        }
+        NSLayoutConstraint.activate([
+            top.topAnchor.constraint(equalTo: content.topAnchor, constant: 0),
+            top.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            top.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            top.heightAnchor.constraint(equalToConstant: 52),
+            canvas.topAnchor.constraint(equalTo: top.bottomAnchor),
+            canvas.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            canvas.trailingAnchor.constraint(equalTo: backgroundPanel.leadingAnchor),
+            canvas.bottomAnchor.constraint(equalTo: bottom.topAnchor),
+            backgroundPanel.topAnchor.constraint(equalTo: top.bottomAnchor),
+            backgroundPanel.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            backgroundPanel.bottomAnchor.constraint(equalTo: bottom.topAnchor),
+            bottom.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            bottom.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            bottom.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            bottom.heightAnchor.constraint(equalToConstant: 48),
+        ])
+        backgroundPanelWidth = backgroundPanel.widthAnchor.constraint(equalToConstant: 0)
+        backgroundPanelWidth.isActive = true
+        updateSwatches()
+    }
+
+    private var backgroundPanelWidth: NSLayoutConstraint!
+
+    private func separator() -> NSView {
+        let v = NSBox()
+        v.boxType = .separator
+        v.widthAnchor.constraint(equalToConstant: 12).isActive = true
+        return v
+    }
+
+    private func updateInfo() {
+        guard infoLabel != nil else { return }
+        let (size, _) = renderer.layout(state)
+        let s = renderer.scale
+        infoLabel.stringValue = "\(Int(size.width / s)) × \(Int(size.height / s)) pt" + (s > 1 ? "  @\(Int(s))x" : "")
+    }
+
+    // MARK: Tool settings
+
+    var currentColor: NSColor { customColor ?? Palette.colors[min(colorIndex, Palette.colors.count - 1)] }
+
+    private var lineWidth: CGFloat { [3, 5, 9][sizeIndex] * renderer.scale }
+    private var fontSize: CGFloat { [16, 24, 36][sizeIndex] * renderer.scale }
+
+    func newAnnotation(kind: Annotation.Kind, at p: CGPoint) -> Annotation {
+        var color = currentColor
+        var width = lineWidth
+        if kind == .highlighter {
+            // Highlighter defaults to yellow unless the user picked a color.
+            if customColor == nil && colorIndex == 0 { color = Palette.highlighter }
+            width = lineWidth * 4.5
+        }
+        if kind == .counter { width = lineWidth * 1.4 }
+        var a = Annotation(kind: kind, color: color, lineWidth: width, points: kind.isFreehandKind ? [p] : [p, p])
+        a.arrowStyle = arrowStyle
+        a.textStyle = textStyle
+        a.redactStyle = redactStyle
+        a.fontSize = fontSize
+        return a
+    }
+
+    func setTool(_ t: Tool) {
+        canvas?.commitTextEditing()
+        if tool == .crop && t != .crop { canvas?.applyCrop() }
+        tool = t
+        UserDefaults.standard.set(t.rawValue, forKey: "Editor.Tool")
+        for (k, b) in toolButtons { b.state = k == t ? .on : .off }
+        if t == .crop { canvas?.selection = nil }
+        updateStylePopup()
+        canvas?.needsDisplay = true
+    }
+
+    @objc private func toolClicked(_ sender: NSButton) {
+        guard let id = sender.identifier?.rawValue.replacingOccurrences(of: "tool.", with: ""), let t = Tool(rawValue: id) else { return }
+        setTool(t)
+        window?.makeFirstResponder(canvas)
+    }
+
+    private func pickColor(_ i: Int) {
+        colorIndex = i
+        customColor = nil
+        updateSwatches()
+        applyToSelection { $0.color = Palette.colors[i] }
+        window?.makeFirstResponder(canvas)
+    }
+
+    @objc private func customColorPicked(_ sender: NSColorWell) {
+        customColor = sender.color
+        updateSwatches()
+        applyToSelection { $0.color = sender.color }
+    }
+
+    private func updateSwatches() {
+        for (i, s) in swatches.enumerated() { s.isSelected = customColor == nil && i == colorIndex }
+    }
+
+    @objc private func sizeChanged(_ sender: NSSegmentedControl) {
+        sizeIndex = sender.selectedSegment
+        let w = lineWidth, f = fontSize
+        applyToSelection { a in
+            switch a.kind {
+            case .text: a.fontSize = f
+            case .highlighter: a.lineWidth = w * 4.5
+            case .counter: a.lineWidth = w * 1.4
+            default: a.lineWidth = w
+            }
+        }
+        window?.makeFirstResponder(canvas)
+    }
+
+    /// The style popup shows options for the current tool (or selection).
+    private func updateStylePopup() {
+        guard let stylePopup else { return }
+        stylePopup.removeAllItems()
+        let kind = selectedAnnotation?.kind ?? tool.kind
+        switch kind {
+        case .arrow?:
+            ArrowStyle.allCases.forEach { stylePopup.addItem(withTitle: $0.title) }
+            stylePopup.selectItem(at: ArrowStyle.allCases.firstIndex(of: selectedAnnotation?.arrowStyle ?? arrowStyle)!)
+            stylePopup.isHidden = false
+        case .text?:
+            TextStyle.allCases.forEach { stylePopup.addItem(withTitle: $0.title) }
+            stylePopup.selectItem(at: TextStyle.allCases.firstIndex(of: selectedAnnotation?.textStyle ?? textStyle)!)
+            stylePopup.isHidden = false
+        case .redact?:
+            RedactStyle.allCases.forEach { stylePopup.addItem(withTitle: $0.title) }
+            stylePopup.selectItem(at: RedactStyle.allCases.firstIndex(of: selectedAnnotation?.redactStyle ?? redactStyle)!)
+            stylePopup.isHidden = false
+        default:
+            stylePopup.isHidden = true
+        }
+    }
+
+    @objc private func styleChanged(_ sender: NSPopUpButton) {
+        let i = sender.indexOfSelectedItem
+        let kind = selectedAnnotation?.kind ?? tool.kind
+        switch kind {
+        case .arrow?:
+            arrowStyle = ArrowStyle.allCases[i]
+            UserDefaults.standard.set(arrowStyle.rawValue, forKey: "Editor.ArrowStyle")
+            applyToSelection { $0.arrowStyle = ArrowStyle.allCases[i] }
+        case .text?:
+            textStyle = TextStyle.allCases[i]
+            UserDefaults.standard.set(textStyle.rawValue, forKey: "Editor.TextStyle")
+            applyToSelection { $0.textStyle = TextStyle.allCases[i] }
+        case .redact?:
+            redactStyle = RedactStyle.allCases[i]
+            UserDefaults.standard.set(redactStyle.rawValue, forKey: "Editor.RedactStyle")
+            applyToSelection { $0.redactStyle = RedactStyle.allCases[i] }
+        default: break
+        }
+        window?.makeFirstResponder(canvas)
+    }
+
+    var selectedAnnotation: Annotation? {
+        guard let id = canvas?.selection else { return nil }
+        return state.annotations.first { $0.id == id }
+    }
+
+    private func applyToSelection(_ change: (inout Annotation) -> Void) {
+        guard let id = canvas.selection, let i = state.annotations.firstIndex(where: { $0.id == id }) else { return }
+        pushUndo()
+        change(&state.annotations[i])
+        renderer.invalidate(id)
+    }
+
+    func selectionChanged() {
+        updateStylePopup()
+        if let a = selectedAnnotation {
+            if let i = Palette.colors.firstIndex(where: { $0.isClose(to: a.color) }) { colorIndex = i; customColor = nil }
+            updateSwatches()
+        }
+    }
+
+    // MARK: Undo
+
+    func pushUndo() {
+        let old = state
+        undoStack.registerUndo(withTarget: self) { $0.restore(old) }
+    }
+
+    /// Start a change that spans several events (a drag, a text edit).
+    func beginChange() { if pendingChange == nil { pendingChange = state } }
+
+    /// Finish it: registers undo only if something actually changed.
+    func endChange() {
+        guard let old = pendingChange else { return }
+        pendingChange = nil
+        if Self.fingerprint(old) != Self.fingerprint(state) {
+            undoStack.registerUndo(withTarget: self) { $0.restore(old) }
+        }
+    }
+
+    private func restore(_ s: EditorState) {
+        canvas.commitTextEditing()
+        let current = state
+        undoStack.registerUndo(withTarget: self) { $0.restore(current) }
+        state = s
+        if let id = canvas.selection, !s.annotations.contains(where: { $0.id == id }) { canvas.selection = nil }
+        s.annotations.forEach { renderer.invalidate($0.id) }
+        backgroundPanel.sync()
+    }
+
+    private static func fingerprint(_ s: EditorState) -> String {
+        var out = "\(s.canvas)|\(s.background)|\(s.base.width)x\(s.base.height)|\(ObjectIdentifier(s.base))"
+        for a in s.annotations {
+            out += "|\(a.id)\(a.points)\(a.text)\(a.color)\(a.lineWidth)\(a.fontSize)\(a.arrowStyle)\(a.textStyle)\(a.redactStyle)"
+        }
+        return out
+    }
+
+    @objc func undo(_ sender: Any?) { canvas.commitTextEditing(); if undoStack.canUndo { undoStack.undo() } }
+    @objc func redo(_ sender: Any?) { if undoStack.canRedo { undoStack.redo() } }
+
+    func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? { undoStack }
+
+    // MARK: Canvas growth & images
+
+    /// Drawing past the edge grows the canvas (with transparency), as in CleanShot.
+    func growCanvas(toFit a: Annotation) {
+        guard a.kind != .redact, a.kind != .spotlight else { return }
+        let b = a.bounds.integral
+        guard !state.canvas.contains(b) else { return }
+        let margin = 8 * renderer.scale
+        state.canvas = state.canvas.union(b.insetBy(dx: -margin, dy: -margin)).integral
+    }
+
+    /// Add another image (dropped, pasted, opened or a new capture) below
+    /// the current canvas; the canvas grows to fit.
+    func addImage(_ img: CGImage, imageScale: CGFloat) {
+        let k = renderer.scale / max(1, imageScale)
+        let w = CGFloat(img.width) * k, h = CGFloat(img.height) * k
+        let gap = 16 * renderer.scale
+        let origin = CGPoint(x: state.canvas.minX, y: state.canvas.maxY + gap)
+        var a = Annotation(kind: .image, color: .clear, lineWidth: 0, points: [origin, CGPoint(x: origin.x + w, y: origin.y + h)])
+        a.image = img
+        pushUndo()
+        state.annotations.append(a)
+        growCanvas(toFit: a)
+        canvas.selection = a.id
+    }
+
+    // MARK: Background
+
+    func toggleBackgroundPanel() {
+        let show = backgroundPanel.isHidden
+        backgroundPanel.isHidden = !show
+        backgroundPanelWidth.constant = show ? 250 : 0
+        backgroundButton.state = show ? .on : .off
+        if show && !state.background.enabled {
+            pushUndo()
+            state.background.fill = .gradient(0)
+        }
+        backgroundPanel.sync()
+    }
+
+    @objc private func toggleBackgroundPanelAction() { toggleBackgroundPanel(); window?.makeFirstResponder(canvas) }
+
+    // MARK: Output
+
+    func exportImage() -> CGImage? {
+        canvas.commitTextEditing()
+        return renderer.export(state)
+    }
+
+    /// Commit the edited image back into the Capture so files, pins and
+    /// the clipboard all get the annotated version.
+    private func commitToCapture() -> Capture? {
+        guard let img = exportImage() else { NSSound.beep(); return nil }
+        let c = Capture(image: img, scale: capture.scale, kind: .annotated)
+        return c
+    }
+
+    private func exportedFileURL() -> URL? { commitToCapture()?.fileForDragging() }
+
+    @objc func copyImageAndClose(_ sender: Any?) {
+        guard let c = commitToCapture() else { return }
+        c.copyToClipboard()
+        Toast.show("Copied to clipboard")
+        closeAfterExport()
+    }
+
+    @objc func copy(_ sender: Any?) {
+        // ⌘C copies the selected object; with nothing selected, the image.
+        if let a = selectedAnnotation {
+            AnnotationClipboard.shared.items = [a]
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString("shotter-annotation", forType: AnnotationClipboard.type)
+        } else {
+            copyImageAndClose(sender)
+        }
+    }
+
+    @objc func paste(_ sender: Any?) {
+        let pb = NSPasteboard.general
+        if pb.string(forType: AnnotationClipboard.type) != nil, !AnnotationClipboard.shared.items.isEmpty {
+            pushUndo()
+            for a in AnnotationClipboard.shared.items {
+                let b = a.copyWithNewID(offset: 20 * renderer.scale)
+                state.annotations.append(b)
+                canvas.selection = b.id
+            }
+            AnnotationClipboard.shared.items = AnnotationClipboard.shared.items.map { $0.copyWithNewID(offset: 20 * renderer.scale) }
+            return
+        }
+        if let img = NSImage(pasteboard: pb), let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            addImage(cg, imageScale: CGFloat(cg.width) / max(1, img.size.width))
+        } else { NSSound.beep() }
+    }
+
+    @objc func duplicate(_ sender: Any?) {
+        guard let a = selectedAnnotation else { NSSound.beep(); return }
+        pushUndo()
+        let b = a.copyWithNewID(offset: 20 * renderer.scale)
+        state.annotations.append(b)
+        canvas.selection = b.id
+    }
+
+    @objc func delete(_ sender: Any?) { canvas.deleteSelection() }
+
+    @objc func selectAll(_ sender: Any?) {
+        // One selection at a time: select the topmost object.
+        canvas.selection = state.annotations.last?.id
+    }
+
+    @objc func saveDocument(_ sender: Any?) {
+        if NSEvent.modifierFlags.contains(.option) { quickSave(sender); return }
+        saveDocumentAs(sender)
+    }
+
+    @objc func saveDocumentAs(_ sender: Any?) {
+        guard let c = commitToCapture() else { return }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = c.fileName
+        panel.directoryURL = Settings.shared.saveFolder
+        panel.allowedContentTypes = [Settings.shared.imageFormat == .png ? .png : .jpeg]
+        panel.beginSheetModal(for: window!) { [weak self] resp in
+            guard resp == .OK, let url = panel.url, let data = c.encoded() else { return }
+            do {
+                try data.write(to: url)
+                Toast.show("Saved", detail: url.lastPathComponent)
+                HistoryStore.shared.record(c, savedURL: url)
+                self?.closeAfterExport()
+            } catch { NSAlert(error: error).runModal() }
+        }
+    }
+
+    @objc func quickSave(_ sender: Any?) {
+        guard let c = commitToCapture(), let url = c.saveToFolder() else { NSSound.beep(); return }
+        HistoryStore.shared.record(c, savedURL: url)
+        Toast.show("Saved", detail: url.lastPathComponent)
+        closeAfterExport()
+    }
+
+    @objc func pinImage(_ sender: Any?) {
+        guard let c = commitToCapture() else { return }
+        PinWindow.pin(c)
+    }
+
+    @objc func copyText(_ sender: Any?) {
+        guard let img = exportImage() else { return }
+        TextRecognizer.recognizeAndCopy(img)
+    }
+
+    @objc func addImageFromFile(_ sender: Any?) {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        panel.beginSheetModal(for: window!) { [weak self] resp in
+            guard resp == .OK, let url = panel.url, let c = Capture.load(from: url) else { return }
+            self?.addImage(c.image, imageScale: c.scale)
+        }
+    }
+
+    @objc func addNewScreenshot(_ sender: Any?) {
+        window?.orderOut(nil)
+        Task { @MainActor in
+            defer { self.window?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true) }
+            guard let c = await CaptureCoordinator.shared.captureAreaForEditor() else { return }
+            self.addImage(c.image, imageScale: c.scale)
+        }
+    }
+
+    // MARK: Rotate & flip (bakes annotations into the image)
+
+    @objc func rotateRight(_ sender: Any?) { transform(rotate: 1) }
+    @objc func rotateLeft(_ sender: Any?) { transform(rotate: -1) }
+    @objc func flipHorizontal(_ sender: Any?) { transform(flipH: true) }
+    @objc func flipVertical(_ sender: Any?) { transform(flipV: true) }
+
+    private func transform(rotate: Int = 0, flipH: Bool = false, flipV: Bool = false) {
+        var flat = state
+        flat.background = BackgroundSettings()
+        guard let img = renderer.export(flat) else { return }
+        let w = CGFloat(img.width), h = CGFloat(img.height)
+        let outW = rotate != 0 ? h : w, outH = rotate != 0 ? w : h
+        guard let ctx = CGContext(data: nil, width: Int(outW), height: Int(outH), bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        else { return }
+        ctx.translateBy(x: outW / 2, y: outH / 2)
+        if rotate != 0 { ctx.rotate(by: CGFloat(-rotate) * .pi / 2) }
+        ctx.scaleBy(x: flipH ? -1 : 1, y: flipV ? -1 : 1)
+        ctx.draw(img, in: CGRect(x: -w / 2, y: -h / 2, width: w, height: h))
+        guard let out = ctx.makeImage() else { return }
+        pushUndo()
+        let bg = state.background
+        state = EditorState(base: out, canvas: CGRect(x: 0, y: 0, width: out.width, height: out.height), background: bg)
+        canvas.selection = nil
+    }
+
+    // MARK: Closing
+
+    func closeDiscarding() { window?.close() }
+
+    private func closeAfterExport() {
+        window?.close()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        AnnotateWindowController.open.removeAll { $0 === self }
+        AppPolicy.windowClosed()
+    }
+}
+
+extension Annotation.Kind {
+    var isFreehandKind: Bool { self == .pencil || self == .highlighter }
+}
+
+extension NSColor {
+    func isClose(to other: NSColor) -> Bool {
+        guard let a = usingColorSpace(.sRGB), let b = other.usingColorSpace(.sRGB) else { return false }
+        return abs(a.redComponent - b.redComponent) < 0.01 && abs(a.greenComponent - b.greenComponent) < 0.01 && abs(a.blueComponent - b.blueComponent) < 0.01
+    }
+}
+
+/// In-app clipboard for annotation objects (⌘C / ⌘V between editors).
+final class AnnotationClipboard {
+    static let shared = AnnotationClipboard()
+    static let type = NSPasteboard.PasteboardType("app.shotter.annotation")
+    var items: [Annotation] = []
+}
+
+/// The editor window routes ⌘-shortcuts the menu doesn't cover.
+final class EditorWindow: NSWindow {
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard let c = windowController as? AnnotateWindowController else { return super.performKeyEquivalent(with: event) }
+        let f = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        let k = event.charactersIgnoringModifiers?.lowercased() ?? ""
+        if c.canvas.isEditingText { return super.performKeyEquivalent(with: event) }
+        switch (f, k) {
+        case ([.command, .shift], "c"): c.copyImageAndClose(nil); return true
+        case ([.command], "c"): c.copy(nil); return true
+        case ([.command], "v"): c.paste(nil); return true
+        case ([.command], "d"): c.duplicate(nil); return true
+        case ([.command], "z"): c.undo(nil); return true
+        case ([.command, .shift], "z"): c.redo(nil); return true
+        case ([.command], "s"): c.saveDocumentAs(nil); return true
+        case ([.command, .option], "s"): c.quickSave(nil); return true
+        case ([.command, .shift], "s"): c.saveDocumentAs(nil); return true
+        case ([.command], "p"): c.pinImage(nil); return true
+        case ([.command], "r"): c.rotateRight(nil); return true
+        case ([.command, .shift], "r"): c.rotateLeft(nil); return true
+        case ([.command], "i"): c.addImageFromFile(nil); return true
+        case ([.command, .shift], "i"): c.addNewScreenshot(nil); return true
+        case ([.command, .shift], "t"): c.copyText(nil); return true
+        case ([.command], "w"): close(); return true
+        default: return super.performKeyEquivalent(with: event)
+        }
+    }
+}
+
+/// Round color swatch in the editor toolbar.
+final class SwatchButton: NSButton {
+    private let color: NSColor
+    private let handler: () -> Void
+    var isSelected = false { didSet { needsDisplay = true } }
+
+    init(color: NSColor, action: @escaping () -> Void) {
+        self.color = color
+        handler = action
+        super.init(frame: NSRect(x: 0, y: 0, width: 22, height: 22))
+        isBordered = false
+        title = ""
+        target = self
+        self.action = #selector(run)
+        widthAnchor.constraint(equalToConstant: 22).isActive = true
+        heightAnchor.constraint(equalToConstant: 22).isActive = true
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    @objc private func run() { handler() }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let r = bounds.insetBy(dx: 3, dy: 3)
+        color.setFill()
+        NSBezierPath(ovalIn: r).fill()
+        NSColor.white.withAlphaComponent(0.35).setStroke()
+        let ring = NSBezierPath(ovalIn: r)
+        ring.lineWidth = 1
+        ring.stroke()
+        if isSelected {
+            NSColor.white.setStroke()
+            let sel = NSBezierPath(ovalIn: bounds.insetBy(dx: 0.75, dy: 0.75))
+            sel.lineWidth = 1.5
+            sel.stroke()
+        }
+    }
+}
+
+/// "Drag me": drag the finished image into any app.
+final class DragHandleView: NSView, NSDraggingSource {
+    private let provider: () -> URL?
+    var onDragEnded: ((Bool) -> Void)?
+
+    init(provider: @escaping () -> URL?) {
+        self.provider = provider
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 6
+        layer?.backgroundColor = NSColor.white.withAlphaComponent(0.08).cgColor
+        toolTip = "Drag the image into any app"
+        setAccessibilityLabel("Drag me")
+        let icon = NSImageView(image: NSImage(systemSymbolName: "hand.draw", accessibilityDescription: nil)!)
+        icon.contentTintColor = .secondaryLabelColor
+        let label = NSTextField(labelWithString: "Drag me")
+        label.font = .systemFont(ofSize: 12, weight: .medium)
+        let stack = NSStackView(views: [icon, label])
+        stack.spacing = 5
+        stack.edgeInsets = NSEdgeInsets(top: 4, left: 8, bottom: 4, right: 10)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor), stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            stack.topAnchor.constraint(equalTo: topAnchor), stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let url = provider() else { return }
+        let item = NSDraggingItem(pasteboardWriter: url as NSURL)
+        let img = NSImage(contentsOf: url) ?? NSImage()
+        let w: CGFloat = 140, h = w * img.size.height / max(1, img.size.width)
+        let p = convert(event.locationInWindow, from: nil)
+        item.setDraggingFrame(NSRect(x: p.x - w / 2, y: p.y - h / 2, width: w, height: h), contents: img)
+        beginDraggingSession(with: [item], event: event, source: self)
+    }
+
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation { .copy }
+    func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        onDragEnded?(operation != [])
+    }
+}
