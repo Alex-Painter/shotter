@@ -20,8 +20,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             AppPolicy.windowOpened()
         }
         shared?.showWindow(nil)
-        shared?.window?.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp.bringForward(shared?.window)
     }
 
     func windowWillClose(_ notification: Notification) {

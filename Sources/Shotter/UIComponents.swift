@@ -127,3 +127,15 @@ enum Toast {
         DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: work)
     }
 }
+
+extension NSApplication {
+    /// Bring a window of this menu bar app to the front. Since macOS 14 an
+    /// app may not be allowed to activate itself (for example when a URL
+    /// opened it in the background), so the window is also ordered front
+    /// on its own and stays visible above the app the user is in.
+    func bringForward(_ window: NSWindow?) {
+        if #available(macOS 14.0, *) { activate() } else { activate(ignoringOtherApps: true) }
+        window?.orderFrontRegardless()
+        window?.makeKey()
+    }
+}

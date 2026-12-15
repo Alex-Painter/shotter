@@ -26,8 +26,7 @@ final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
         open.append(c)
         AppPolicy.windowOpened()
         c.showWindow(nil)
-        c.window?.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp.bringForward(c.window)
         c.window?.makeFirstResponder(c.canvas)
         return c
     }
@@ -841,7 +840,7 @@ final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
     @objc func addNewScreenshot(_ sender: Any?) {
         window?.orderOut(nil)
         Task { @MainActor in
-            defer { self.window?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true) }
+            defer { NSApp.bringForward(self.window) }
             guard let c = await CaptureCoordinator.shared.captureAreaForEditor() else { return }
             self.addImage(c.image, imageScale: c.scale)
         }

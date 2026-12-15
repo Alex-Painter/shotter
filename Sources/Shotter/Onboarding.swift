@@ -20,7 +20,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
             AppPolicy.windowOpened()
         }
         shared?.showWindow(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp.bringForward(shared?.window)
     }
 
     static func close() { shared?.window?.close() }

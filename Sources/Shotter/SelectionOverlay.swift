@@ -59,7 +59,6 @@ final class SelectionOverlay {
             windows.append(w)
             if start != nil || (keyWindow == nil && snap.screenFrame.contains(mouse)) { keyWindow = w }
         }
-        NSApp.activate(ignoringOtherApps: true)
         for w in windows { w.orderFrontRegardless() }
         (keyWindow ?? windows.first)?.makeKey()
         (mode == .window ? SelectionView.cameraCursor : NSCursor.crosshair).set()
@@ -88,7 +87,11 @@ final class SelectionOverlay {
     }
 }
 
-final class OverlayWindow: NSWindow {
+/// A non-activating panel: it takes keyboard focus (Esc, Return, arrows,
+/// Space) even when macOS refuses to activate Shotter, which happens when
+/// another app took focus in the same instant, for example one that shares
+/// the shortcut.
+final class OverlayWindow: NSPanel {
     let snapshot: DisplaySnapshot
     private(set) var selectionView: SelectionView!
     weak var overlay: SelectionOverlay?
@@ -96,8 +99,11 @@ final class OverlayWindow: NSWindow {
     init(snapshot: DisplaySnapshot, mode: SelectionMode, frozen: Bool, windows: [WindowInfo], initial: CGRect?,
          completion: @escaping (SelectionResult?) -> Void) {
         self.snapshot = snapshot
-        super.init(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
+        super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         level = .screenSaver
+        isFloatingPanel = true
+        becomesKeyOnlyIfNeeded = false
+        hidesOnDeactivate = false
         isOpaque = frozen
         backgroundColor = frozen ? .black : .clear
         hasShadow = false
@@ -802,3 +808,4 @@ final class AllInOneToolbar: NSVisualEffectView, NSTextFieldDelegate {
         owner?.setSize(width: sender === widthField ? v : nil, height: sender === heightField ? v : nil)
     }
 }
+

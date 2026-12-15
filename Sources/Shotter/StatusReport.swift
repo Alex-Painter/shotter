@@ -54,6 +54,12 @@ enum StatusReport {
             "selectionOverlayActive": SelectionOverlay.isActive,
             "historyCount": HistoryStore.shared.items.count,
             "lastCapture": last.isEmpty ? NSNull() : last,
+            "afterCaptureActions": AfterCaptureAction.allCases.filter(s.afterCaptureActions.contains).map(\.rawValue),
+            "lastRecognizedText": TextRecognizer.lastText ?? NSNull(),
+            "scrollingCaptureActive": ScrollingCaptureController.isActive,
+            "editorZoomPercent": AnnotateWindowController.front?.canvas.zoomPercent ?? NSNull(),
+            "favoriteColors": FavoriteColors.all.map(\.hexString),
+            "desktopIconsHidden": DesktopIconHider.shared.pinnedHidden,
         ]
         if let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) {
             try? data.write(to: url, options: .atomic)

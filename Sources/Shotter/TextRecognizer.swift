@@ -3,6 +3,9 @@ import Vision
 
 /// On-device OCR and QR/barcode reading with the Vision framework.
 enum TextRecognizer {
+    /// What the last Capture Text put on the clipboard (for the status report).
+    @MainActor static var lastText: String?
+
     struct Result {
         var text: String
         var codes: [String]
@@ -96,6 +99,7 @@ enum TextRecognizer {
                 guard !all.isEmpty else { Toast.show("No text found"); return }
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(all, forType: .string)
+                lastText = all
                 let preview = all.replacingOccurrences(of: "\n", with: " ")
                 let title = r.codes.isEmpty ? "Copied text" : (r.text.isEmpty ? "Copied QR code" : "Copied text and QR code")
                 Toast.show(title, detail: String(preview.prefix(80)))

@@ -136,7 +136,7 @@ final class HistoryWindowController: NSWindowController, NSWindowDelegate {
             AppPolicy.windowOpened()
         }
         shared?.showWindow(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp.bringForward(shared?.window)
     }
 
     func windowWillClose(_ notification: Notification) {
