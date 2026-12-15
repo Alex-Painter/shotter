@@ -27,7 +27,7 @@ Preconditions: baseline.
 
 - HIST-1/2: take an area capture over the fixture, `open -g shotter://history`, `$DRIVE type 4217` (search field is focused on click) → one result. `evidence.sh screen history`.
 - SET-1: `launch.sh --after copy` (fresh run) then an AREA capture → no thumbnail, clipboard has the image.
-- SET-2: `open -g shotter://settings`, Shortcuts tab, click "Capture Area"'s field, `$DRIVE key ctrl+shift+4` → status `hotkeys.capture-area = ⌃⇧4`; then `$DRIVE key ctrl+shift+4` opens the overlay. Restore with "Reset to Defaults".
+- SET-2: `open -g shotter://settings`, click the Shortcuts toolbar pane, click "Pin Last Capture"'s field (it has no default, so this works with `--alt-keys` too), `$DRIVE key ctrl+alt+cmd+p` → status `hotkeys.pin-last = ⌃⌥⌘P`; after a capture the same keys pin it. Restore with the field's ✕ and `defaults delete dev.shotter.Shotter Shortcut.pin-last` if it wasn't set before.
 
 ## Gotchas
 
