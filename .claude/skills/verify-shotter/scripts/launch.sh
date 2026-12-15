@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
 # Build Shotter and launch an instance for verification.
 #
-#   launch.sh [--replace] [--no-build] [--after showOverlay|copy|save|annotate|pin]
+#   launch.sh [--replace] [--no-build] [--after showOverlay|copy|save|annotate|pin] [--alt-keys]
+#
+# --alt-keys moves this instance's capture shortcuts to ⌥⇧⌘3/4/5/6/2/8, for
+# a Mac where the macOS screenshot shortcuts are still on (macOS then takes
+# the first drag or key of every ⇧⌘4/⇧⌘5 overlay) or another app owns ⇧⌘2.
+# smoke.sh reads the keys from instance.env.
 #
 # Starts build/Shotter.app with saves and history pointed at a fresh run
 # folder (verify-evidence/<run-id>/), so the user's own history and Desktop
@@ -12,12 +17,13 @@
 set -euo pipefail
 source "$(dirname "$0")/common.sh"
 
-REPLACE=0; BUILD=1; AFTER=showOverlay
+REPLACE=0; BUILD=1; AFTER=showOverlay; ALT=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --replace) REPLACE=1 ;;
     --no-build) BUILD=0 ;;
     --after) AFTER="$2"; shift ;;
+    --alt-keys) ALT=1 ;;
     *) echo "unknown option $1" >&2; exit 2 ;;
   esac
   shift
@@ -59,8 +65,18 @@ swiftc -O "$SKILL_DIR/scripts/drive.swift" -o "$RUN_DIR/bin/drive" 2>&1 | tail -
 # Make sure Launch Services routes shotter:// to this build.
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP" >/dev/null 2>&1 || true
 
+# Shortcut overrides: the setting is JSON data, passed in plist "<hex>" form.
+KEY_ARGS=(); MOD="cmd+shift"
+if [[ "$ALT" == 1 ]]; then
+  MOD="cmd+shift+alt"
+  for pair in capture-fullscreen:20 capture-area:21 capture-window:23 capture-previous:22 capture-text:19 self-timer:28; do
+    json="{\"keyCode\":${pair#*:},\"modifiers\":2816}"
+    KEY_ARGS+=("-Shortcut.${pair%%:*}" "<$(printf '%s' "$json" | xxd -p | tr -d '\n')>")
+  done
+fi
+
 LAUNCHED_AT="$(date +%s)"
-open -n "$APP" --args \
+open -n "$APP" --args "${KEY_ARGS[@]+"${KEY_ARGS[@]}"}" \
   -SaveFolder "$RUN_DIR/saves" \
   -DataDir "$RUN_DIR/data" \
   -AfterCapture "$AFTER" \
@@ -85,6 +101,7 @@ APP=$APP
 LAUNCHED_AT=$LAUNCHED_AT
 REPLACED_PATH=$REPLACED_PATH
 DRIVE=$RUN_DIR/bin/drive
+KEYMOD=$MOD
 ENV
 echo "$RUN_DIR" > "$CURRENT_FILE"
 echo "==> Shotter running: pid $PID, run $RUN_ID"

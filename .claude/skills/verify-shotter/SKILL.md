@@ -24,7 +24,15 @@ All helpers live in `.claude/skills/verify-shotter/scripts/` (call it
 V=.claude/skills/verify-shotter/scripts
 $V/launch.sh            # builds build/Shotter.app, compiles the input driver, launches
 $V/launch.sh --replace  # if the user's own Shotter is running: quit it for the run
+$V/launch.sh --alt-keys # shortcuts on ⌥⇧⌘ instead of ⇧⌘ (see below)
 ```
+
+If doctor reports the macOS screenshot shortcuts are still on, macOS runs its
+own ⇧⌘4/⇧⌘5 selection underneath Shotter's overlay and takes the first drag
+or key (and saves a screenshot to the Desktop). Until a person turns them
+off, launch with `--alt-keys`; smoke.sh then sends ⌥⇧⌘ instead of ⇧⌘. Do the
+same when another app owns one of the shortcuts (Loom, for example, can take
+⇧⌘2). Say in the report which keys were used.
 
 - Builds with `scripts/build-app.sh` (signed with the first Apple Development
   identity in the keychain, else ad-hoc), then starts `build/Shotter.app` with

@@ -27,8 +27,9 @@ if request_status "$STATUS"; then
   if [[ "$FAILED" == "[]" ]]; then say "hotkeys" "all registered $(json_get "$STATUS" hotkeys)"
   else say "hotkeys" "failed: $FAILED"; ok=0; fi
   SYS="$(json_get "$STATUS" systemScreenshotShortcutsDisabled)"
-  say "macOS ⇧⌘3/4/5" "$( [[ "$SYS" == "True" || "$SYS" == "true" ]] && echo "off (Shotter owns them)" || echo "STILL ON: macOS may take ⇧⌘4 before Shotter")"
-  [[ "$SYS" == "True" || "$SYS" == "true" ]] || ok=0
+  if [[ "$SYS" == "True" || "$SYS" == "true" ]]; then say "macOS ⇧⌘3/4/5" "off (Shotter owns them)"
+  elif [[ "${KEYMOD:-}" == *alt* ]]; then say "macOS ⇧⌘3/4/5" "still on; this run uses ⌥⇧⌘ (--alt-keys), so OK"
+  else say "macOS ⇧⌘3/4/5" "STILL ON: macOS takes the first drag of a ⇧⌘4 overlay. Turn them off, or relaunch with --alt-keys"; ok=0; fi
   say "save folder" "$(json_get "$STATUS" saveFolder)"
   say "after capture" "$(json_get "$STATUS" afterCapture)"
 else

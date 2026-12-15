@@ -14,6 +14,7 @@ EV="$(dirname "$0")/evidence.sh"
 FIXTURE="$SKILL_DIR/fixtures/ocr-fixture.png"
 LOG="$RUN_DIR/smoke.md"
 fails=0
+M="${KEYMOD:-cmd+shift}"   # cmd+shift+alt when launched with --alt-keys
 
 st() { request_status "$RUN_DIR/data/s.json" >/dev/null && json_get "$RUN_DIR/data/s.json" "$1"; }
 pass() { echo "PASS $1: $2" | tee -a "$LOG"; }
@@ -26,16 +27,16 @@ echo "# Smoke run $(date)  display ${DW}x${DH}@${S}x" >> "$LOG"
 # Area: ⇧⌘4, drag 400×300 pt, expect a thumbnail and a 400×300 pt capture.
 j_area() {
   local before; before="$(st quickAccessThumbnails)"
-  "$DRIVE" move $((DX + 150)) $((DY + 150)) , key cmd+shift+4 , sleep 1200
+  "$DRIVE" move $((DX + 150)) $((DY + 150)) , key $M+4 , sleep 1200
   "$EV" screen area-overlay >/dev/null
   "$DRIVE" drag $((DX + 200)) $((DY + 200)) $((DX + 600)) $((DY + 500)) 25 , sleep 900
   "$EV" screen area-thumbnail >/dev/null
   local after w h kind
   after="$(st quickAccessThumbnails)"; w="$(st lastCapture.pixelWidth)"; h="$(st lastCapture.pixelHeight)"; kind="$(st lastCapture.kind)"
   if [[ "$after" == "$((before + 1))" && "$kind" == "area" && "$w" == "$((400 * S))" && "$h" == "$((300 * S))" ]]; then
-    pass area "thumbnail $before→$after, capture ${w}×${h}px"
+    pass area "thumbnail ${before}→${after}, capture ${w}×${h}px"
   else
-    fail area "thumbnails $before→$after, kind=$kind, size=${w}×${h} (want $((400 * S))×$((300 * S)))"
+    fail area "thumbnails ${before}→${after}, kind=$kind, size=${w}×${h} (want $((400 * S))×$((300 * S)))"
   fi
 }
 
@@ -52,9 +53,9 @@ j_quickaccess() {
   local files after; files="$(find "$RUN_DIR/saves" -type f | wc -l | tr -d ' ')"; after="$(st quickAccessThumbnails)"
   "$EV" saves quickaccess >/dev/null
   if [[ "$files" == "$((before_files + 1))" && "$after" == "$((n - 1))" ]]; then
-    pass quickaccess "⌘S saved $(find "$RUN_DIR/saves" -type f -newer "$RUN_DIR/instance.env" | tail -1 | xargs basename) and closed the thumbnail"
+    pass quickaccess "⌘S saved \"$(basename "$(ls -t "$RUN_DIR/saves" | head -1)")\" and closed the thumbnail"
   else
-    fail quickaccess "files $before_files→$files, thumbnails $n→$after"
+    fail quickaccess "files ${before_files}→${files}, thumbnails ${n}→${after}"
   fi
 }
 
@@ -64,10 +65,13 @@ j_ocr() {
   local b; b="$("$DRIVE" window Preview)" || { fail ocr "Preview window not found"; return; }
   read -r X Y W H <<<"$(echo "$b" | sed -E 's/x=(-?[0-9]+) y=(-?[0-9]+) w=([0-9]+) h=([0-9]+).*/\1 \2 \3 \4/')"
   printf '' | pbcopy
-  "$DRIVE" key cmd+shift+2 , sleep 1200 , drag $((X + 10)) $((Y + 60)) $((X + W - 10)) $((Y + H - 10)) 25 , sleep 3000
+  "$DRIVE" key $M+2 , sleep 1200 , drag $((X + 10)) $((Y + 60)) $((X + W - 10)) $((Y + H - 10)) 25 , sleep 3000
   local clip; clip="$(pbpaste)"
   "$EV" clipboard ocr >/dev/null
+  local recognized; recognized="$(st lastRecognizedText)"
   if echo "$clip" | grep -q "SHOTTER OCR CHECK 4217"; then pass ocr "clipboard: $(echo "$clip" | head -1)"
+  elif echo "$recognized" | grep -q "SHOTTER OCR CHECK 4217"; then
+    fail ocr "Shotter copied the text, but something else replaced the clipboard (another app on ⇧⌘2?): $(echo "$clip" | head -1)"
   else fail ocr "clipboard was: $(echo "$clip" | head -3 | tr '\n' ' ')"; fi
 }
 
@@ -80,7 +84,7 @@ j_fullscreen() {
 
 # Capture Previous Area (⇧⌘6) repeats the last rectangle exactly.
 j_previous() {
-  "$DRIVE" key cmd+shift+6 , sleep 1500
+  "$DRIVE" key $M+6 , sleep 1500
   local w h kind; w="$(st lastCapture.pixelWidth)"; h="$(st lastCapture.pixelHeight)"; kind="$(st lastCapture.kind)"
   [[ "$kind" == "previous" && "$w" == "$((400 * S))" && "$h" == "$((300 * S))" ]] && pass previous "${w}×${h}px" || fail previous "kind=$kind size=${w}×${h}"
 }
@@ -116,7 +120,7 @@ j_pin() {
   "$DRIVE" key esc , sleep 500
   local after; after="$(st pins)"
   local moved; moved="$(python3 -c 'import json,sys; a=json.loads(sys.argv[1])[-1]; b=json.loads(sys.argv[2])[-1]; print(b[0]-a[0])' "$f1" "$f2")"
-  [[ "$moved" == "10" && "$after" == "$((n - 1))" ]] && pass pin "pinned, moved +10 pt with ⇧→, closed with Esc" || fail pin "moved=$moved pins $n→$after"
+  [[ "$moved" == "10" && "$after" == "$((n - 1))" ]] && pass pin "pinned, moved +10 pt with ⇧→, closed with Esc" || fail pin "moved=$moved pins ${n}→${after}"
 }
 
 # Window: ⇧⌘5, click the Preview fixture window, expect a window capture.
@@ -124,7 +128,7 @@ j_window() {
   open -a Preview "$FIXTURE"; touch "$RUN_DIR/opened-fixture"; sleep 1.5
   local b; b="$("$DRIVE" window Preview)" || { fail window "Preview window not found"; return; }
   read -r X Y W H <<<"$(echo "$b" | sed -E 's/x=(-?[0-9]+) y=(-?[0-9]+) w=([0-9]+) h=([0-9]+).*/\1 \2 \3 \4/')"
-  "$DRIVE" move $((X + W / 2)) $((Y + H / 2)) , key cmd+shift+5 , sleep 1200
+  "$DRIVE" move $((X + W / 2)) $((Y + H / 2)) , key $M+5 , sleep 1200
   "$EV" screen window-hover >/dev/null
   "$DRIVE" click $((X + W / 2)) $((Y + H / 2)) , sleep 1500
   local kind w; kind="$(st lastCapture.kind)"; w="$(st lastCapture.pixelWidth)"
