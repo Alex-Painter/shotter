@@ -8,11 +8,27 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
     static func show() {
         if shared == nil {
-            let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 500),
-                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            // Classic preferences window: one toolbar button per pane (a
+            // SwiftUI TabView in a plain window hides its tabs behind a »
+            // overflow button on recent macOS).
+            let tabs = NSTabViewController()
+            tabs.tabStyle = .toolbar
+            for pane in SettingsPane.allCases {
+                let vc = NSHostingController(rootView: pane.view.padding(20).frame(width: 640, height: 560))
+                vc.sizingOptions = [.preferredContentSize]
+                vc.preferredContentSize = NSSize(width: 640, height: 560)
+                vc.title = pane.title   // the window shows the pane's name
+                let item = NSTabViewItem(viewController: vc)
+                item.label = pane.title
+                item.image = NSImage(systemSymbolName: pane.symbol, accessibilityDescription: pane.title)
+                item.identifier = pane.rawValue
+                tabs.addTabViewItem(item)
+            }
+            let win = NSWindow(contentViewController: tabs)
+            win.styleMask = [.titled, .closable]
+            win.toolbarStyle = .preference
             win.title = "Shotter Settings"
             win.isReleasedWhenClosed = false
-            win.contentView = NSHostingView(rootView: SettingsView())
             win.center()
             let c = SettingsWindowController(window: win)
             win.delegate = c
@@ -119,18 +135,40 @@ final class SettingsModel: ObservableObject {
     }
 }
 
-struct SettingsView: View {
-    var body: some View {
-        TabView {
-            GeneralSettings().tabItem { Label("General", systemImage: "gearshape") }
-            CaptureSettings().tabItem { Label("Screenshots", systemImage: "camera.viewfinder") }
-            QuickAccessSettings().tabItem { Label("Quick Access", systemImage: "rectangle.on.rectangle") }
-            ShortcutSettings().tabItem { Label("Shortcuts", systemImage: "command") }
-            HistorySettings().tabItem { Label("History", systemImage: "clock") }
-            AdvancedSettings().tabItem { Label("Advanced", systemImage: "slider.horizontal.3") }
+enum SettingsPane: String, CaseIterable {
+    case general, screenshots, quickAccess, shortcuts, history, advanced
+
+    var title: String {
+        switch self {
+        case .general: return "General"
+        case .screenshots: return "Screenshots"
+        case .quickAccess: return "Quick Access"
+        case .shortcuts: return "Shortcuts"
+        case .history: return "History"
+        case .advanced: return "Advanced"
         }
-        .padding(20)
-        .frame(width: 640, height: 560)
+    }
+
+    var symbol: String {
+        switch self {
+        case .general: return "gearshape"
+        case .screenshots: return "camera.viewfinder"
+        case .quickAccess: return "rectangle.on.rectangle"
+        case .shortcuts: return "command"
+        case .history: return "clock"
+        case .advanced: return "slider.horizontal.3"
+        }
+    }
+
+    var view: AnyView {
+        switch self {
+        case .general: return AnyView(GeneralSettings())
+        case .screenshots: return AnyView(CaptureSettings())
+        case .quickAccess: return AnyView(QuickAccessSettings())
+        case .shortcuts: return AnyView(ShortcutSettings())
+        case .history: return AnyView(HistorySettings())
+        case .advanced: return AnyView(AdvancedSettings())
+        }
     }
 }
 
