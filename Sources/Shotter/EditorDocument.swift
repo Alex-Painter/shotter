@@ -9,6 +9,27 @@ struct BackgroundSettings: Equatable {
         case gradient(Int)   // index into BackgroundSettings.gradients
         case solid(NSColor)
         case wallpaper
+        case image(CGImage)
+    }
+    /// Where the screenshot sits when the background is larger than
+    /// padding requires (a fixed aspect ratio).
+    enum Alignment: String, CaseIterable {
+        case topLeft, top, topRight, left, center, right, bottomLeft, bottom, bottomRight
+        var x: CGFloat { [.topLeft, .left, .bottomLeft].contains(self) ? 0 : [.topRight, .right, .bottomRight].contains(self) ? 1 : 0.5 }
+        var y: CGFloat { [.topLeft, .top, .topRight].contains(self) ? 0 : [.bottomLeft, .bottom, .bottomRight].contains(self) ? 1 : 0.5 }
+        var symbol: String {
+            switch self {
+            case .topLeft: return "arrow.up.left"
+            case .top: return "arrow.up"
+            case .topRight: return "arrow.up.right"
+            case .left: return "arrow.left"
+            case .center: return "circle.fill"
+            case .right: return "arrow.right"
+            case .bottomLeft: return "arrow.down.left"
+            case .bottom: return "arrow.down"
+            case .bottomRight: return "arrow.down.right"
+            }
+        }
     }
     enum Aspect: String, CaseIterable {
         case auto, r16x9 = "16:9", r4x3 = "4:3", r1x1 = "1:1", r9x16 = "9:16"
@@ -23,6 +44,7 @@ struct BackgroundSettings: Equatable {
     var cornerRadius: CGFloat = 12
     var shadow: CGFloat = 0.5
     var aspect: Aspect = .auto
+    var alignment: Alignment = .center
 
     var enabled: Bool { fill != .none }
 
@@ -35,6 +57,14 @@ struct BackgroundSettings: Equatable {
         ("Ocean", NSColor(srgbRed: 0.18, green: 0.55, blue: 0.98, alpha: 1), NSColor(srgbRed: 0.06, green: 0.17, blue: 0.45, alpha: 1)),
         ("Graphite", NSColor(srgbRed: 0.36, green: 0.38, blue: 0.42, alpha: 1), NSColor(srgbRed: 0.10, green: 0.11, blue: 0.13, alpha: 1)),
         ("Lemon", NSColor(srgbRed: 1.00, green: 0.94, blue: 0.45, alpha: 1), NSColor(srgbRed: 0.98, green: 0.69, blue: 0.20, alpha: 1)),
+        ("Aurora", NSColor(srgbRed: 0.31, green: 0.98, blue: 0.70, alpha: 1), NSColor(srgbRed: 0.24, green: 0.36, blue: 0.95, alpha: 1)),
+        ("Rose", NSColor(srgbRed: 1.00, green: 0.75, blue: 0.80, alpha: 1), NSColor(srgbRed: 0.80, green: 0.36, blue: 0.62, alpha: 1)),
+        ("Dusk", NSColor(srgbRed: 0.98, green: 0.45, blue: 0.35, alpha: 1), NSColor(srgbRed: 0.30, green: 0.20, blue: 0.55, alpha: 1)),
+        ("Sky", NSColor(srgbRed: 0.65, green: 0.88, blue: 1.00, alpha: 1), NSColor(srgbRed: 0.36, green: 0.62, blue: 0.95, alpha: 1)),
+        ("Forest", NSColor(srgbRed: 0.42, green: 0.75, blue: 0.45, alpha: 1), NSColor(srgbRed: 0.08, green: 0.32, blue: 0.27, alpha: 1)),
+        ("Ember", NSColor(srgbRed: 0.99, green: 0.80, blue: 0.30, alpha: 1), NSColor(srgbRed: 0.85, green: 0.20, blue: 0.15, alpha: 1)),
+        ("Lavender", NSColor(srgbRed: 0.90, green: 0.85, blue: 1.00, alpha: 1), NSColor(srgbRed: 0.62, green: 0.56, blue: 0.95, alpha: 1)),
+        ("Midnight", NSColor(srgbRed: 0.20, green: 0.24, blue: 0.45, alpha: 1), NSColor(srgbRed: 0.03, green: 0.04, blue: 0.12, alpha: 1)),
     ]
     static let solids: [NSColor] = [.white, NSColor(white: 0.93, alpha: 1), NSColor(white: 0.12, alpha: 1), .black]
 }
@@ -70,8 +100,10 @@ final class Renderer {
         if let ratio = s.background.aspect.ratio {
             if w / h < ratio { w = h * ratio } else { h = w / ratio }
         }
+        let al = s.background.alignment
         return (CGSize(width: w.rounded(), height: h.rounded()),
-                CGPoint(x: ((w - s.canvas.width) / 2).rounded(), y: ((h - s.canvas.height) / 2).rounded()))
+                CGPoint(x: (pad + (w - pad * 2 - s.canvas.width) * al.x).rounded(),
+                        y: (pad + (h - pad * 2 - s.canvas.height) * al.y).rounded()))
     }
 
     /// Draw into a top-left-origin context whose units are output pixels.
@@ -484,6 +516,13 @@ final class Renderer {
                                        options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
                 ctx.restoreGState()
             }
+        case .image(let img):
+            let k = max(rect.width / CGFloat(img.width), rect.height / CGFloat(img.height))
+            let w = CGFloat(img.width) * k, h = CGFloat(img.height) * k
+            ctx.saveGState()
+            ctx.clip(to: rect)
+            Renderer.drawImage(img, in: ctx, rect: CGRect(x: rect.midX - w / 2, y: rect.midY - h / 2, width: w, height: h))
+            ctx.restoreGState()
         case .wallpaper:
             if wallpaper == nil, let screen = NSScreen.main, let url = NSWorkspace.shared.desktopImageURL(for: screen),
                let src = CGImageSourceCreateWithURL(url as CFURL, nil) {

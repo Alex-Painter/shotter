@@ -8,6 +8,10 @@ final class BackgroundPanel: NSView {
     private var radius: NSSlider!
     private var shadowSlider: NSSlider!
     private var aspect: NSPopUpButton!
+    private var alignButtons: [BackgroundSettings.Alignment: NSButton] = [:]
+    private var presets: NSPopUpButton!
+    private var customColor: NSColorWell!
+    private var imageSwatch: FillSwatch?
 
     init(editor: AnnotateWindowController) {
         self.editor = editor
@@ -19,17 +23,31 @@ final class BackgroundPanel: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     private func build() {
-        let stack = NSStackView()
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.drawsBackground = false
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(scroll)
+        NSLayoutConstraint.activate([
+            scroll.leadingAnchor.constraint(equalTo: leadingAnchor), scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: topAnchor), scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+        let stack = FlippedStackView()
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 10
         stack.edgeInsets = NSEdgeInsets(top: 14, left: 14, bottom: 14, right: 14)
         stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor), stack.trailingAnchor.constraint(equalTo: trailingAnchor),
-            stack.topAnchor.constraint(equalTo: topAnchor),
-        ])
+        scroll.documentView = stack
+        stack.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor).isActive = true
+
+        // Presets
+        stack.addArrangedSubview(header("Preset"))
+        presets = NSPopUpButton(frame: .zero, pullsDown: true)
+        presets.target = self
+        presets.action = #selector(presetChosen(_:))
+        stack.addArrangedSubview(presets)
+        rebuildPresets()
 
         stack.addArrangedSubview(header("Background"))
         var fills: [BackgroundSettings.Fill] = [.none]
@@ -46,7 +64,24 @@ final class BackgroundPanel: NSView {
             row.append(b)
             if row.count == 5 { grid.addRow(with: row); row = [] }
         }
-        if !row.isEmpty { grid.addRow(with: row + Array(repeating: NSGridCell.emptyContentView, count: 5 - row.count)) }
+        // Your own color and image.
+        customColor = NSColorWell(style: .minimal)
+        customColor.toolTip = "Custom color"
+        customColor.target = self
+        customColor.action = #selector(customColorChosen(_:))
+        customColor.widthAnchor.constraint(equalToConstant: 36).isActive = true
+        customColor.heightAnchor.constraint(equalToConstant: 30).isActive = true
+        let imageButton = NSButton(image: NSImage(systemSymbolName: "photo.badge.plus", accessibilityDescription: "Choose image")!,
+                                   target: self, action: #selector(chooseImage))
+        imageButton.bezelStyle = .texturedRounded
+        imageButton.toolTip = "Use an image as the background"
+        imageButton.widthAnchor.constraint(equalToConstant: 36).isActive = true
+        row += [customColor, imageButton]
+        while !row.isEmpty {
+            let chunk = Array(row.prefix(5))
+            row.removeFirst(chunk.count)
+            grid.addRow(with: chunk + Array(repeating: NSGridCell.emptyContentView, count: 5 - chunk.count))
+        }
         stack.addArrangedSubview(grid)
 
         padding = slider(min: 0, max: 200, action: #selector(paddingChanged))
@@ -62,7 +97,35 @@ final class BackgroundPanel: NSView {
         aspect.target = self
         aspect.action = #selector(aspectChanged)
         stack.addArrangedSubview(aspect)
-        for v in [padding!, radius!, shadowSlider!, aspect!] as [NSView] { v.widthAnchor.constraint(equalToConstant: 220).isActive = true }
+
+        stack.addArrangedSubview(header("Alignment"))
+        let alignGrid = NSGridView(numberOfColumns: 3, rows: 0)
+        alignGrid.rowSpacing = 4
+        alignGrid.columnSpacing = 4
+        let all = BackgroundSettings.Alignment.allCases
+        for r in 0..<3 {
+            alignGrid.addRow(with: (0..<3).map { c -> NSView in
+                let a = all[r * 3 + c]
+                let b = NSButton(image: NSImage(systemSymbolName: a.symbol, accessibilityDescription: a.rawValue)!, target: self,
+                                 action: #selector(alignmentChosen(_:)))
+                b.setButtonType(.pushOnPushOff)
+                b.bezelStyle = .texturedRounded
+                b.identifier = NSUserInterfaceItemIdentifier(a.rawValue)
+                b.toolTip = "Align " + a.rawValue
+                b.widthAnchor.constraint(equalToConstant: 30).isActive = true
+                alignButtons[a] = b
+                return b
+            })
+        }
+        alignGrid.widthAnchor.constraint(equalToConstant: 98).isActive = true
+        stack.addArrangedSubview(alignGrid)
+
+        let balance = NSButton(title: "Auto Balance", target: self, action: #selector(autoBalance))
+        balance.bezelStyle = .rounded
+        balance.toolTip = "Even out the empty space around the content, so it sits centered"
+        stack.addArrangedSubview(balance)
+
+        for v in [padding!, radius!, shadowSlider!, aspect!, presets!] as [NSView] { v.widthAnchor.constraint(equalToConstant: 220).isActive = true }
         sync()
     }
 
@@ -86,6 +149,10 @@ final class BackgroundPanel: NSView {
         radius?.doubleValue = Double(b.cornerRadius)
         shadowSlider?.doubleValue = Double(b.shadow)
         aspect?.selectItem(at: BackgroundSettings.Aspect.allCases.firstIndex(of: b.aspect) ?? 0)
+        for (a, btn) in alignButtons {
+            btn.state = a == b.alignment ? .on : .off
+            btn.contentTintColor = a == b.alignment ? .controlAccentColor : .secondaryLabelColor
+        }
     }
 
     private func change(_ f: (inout BackgroundSettings) -> Void) {
@@ -104,6 +171,116 @@ final class BackgroundPanel: NSView {
     @objc private func radiusChanged() { change { $0.cornerRadius = CGFloat(radius.doubleValue.rounded()) } }
     @objc private func shadowChanged() { change { $0.shadow = CGFloat(shadowSlider.doubleValue) } }
     @objc private func aspectChanged() { change { $0.aspect = BackgroundSettings.Aspect.allCases[aspect.indexOfSelectedItem] } }
+    @objc private func customColorChosen(_ sender: NSColorWell) { change { $0.fill = .solid(sender.color) } }
+
+    @objc private func alignmentChosen(_ sender: NSButton) {
+        guard let id = sender.identifier?.rawValue, let a = BackgroundSettings.Alignment(rawValue: id) else { return }
+        change { $0.alignment = a }
+    }
+
+    @objc private func chooseImage() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        panel.beginSheetModal(for: window!) { [weak self] resp in
+            guard resp == .OK, let url = panel.url, let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return }
+            let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 4000,
+                                         kCGImageSourceCreateThumbnailWithTransform: true]
+            guard let img = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { NSSound.beep(); return }
+            self?.setFill(.image(img))
+        }
+    }
+
+    @objc private func autoBalance() { editor.autoBalance() }
+
+    // MARK: Presets
+
+    private func rebuildPresets() {
+        presets.removeAllItems()
+        presets.addItem(withTitle: "Presets")
+        for name in BackgroundPresets.names { presets.addItem(withTitle: name) }
+        if !BackgroundPresets.names.isEmpty { presets.menu?.addItem(.separator()) }
+        presets.addItem(withTitle: "Save Current as Preset…")
+        let del = NSMenuItem(title: "Delete Preset", action: nil, keyEquivalent: "")
+        let sub = NSMenu()
+        for name in BackgroundPresets.names { sub.addItem(ClosureMenuItem(title: name) { [weak self] in BackgroundPresets.delete(name); self?.rebuildPresets() }) }
+        del.submenu = sub
+        del.isEnabled = !BackgroundPresets.names.isEmpty
+        presets.menu?.addItem(del)
+        let def = NSMenuItem(title: "Use for Window Captures", action: nil, keyEquivalent: "")
+        let defSub = NSMenu()
+        defSub.addItem(ClosureMenuItem(title: "Built-in") { BackgroundPresets.windowPreset = nil })
+        for name in BackgroundPresets.names {
+            let i = ClosureMenuItem(title: name) { BackgroundPresets.windowPreset = name }
+            i.state = BackgroundPresets.windowPreset == name ? .on : .off
+            defSub.addItem(i)
+        }
+        def.submenu = defSub
+        presets.menu?.addItem(def)
+    }
+
+    @objc private func presetChosen(_ sender: NSPopUpButton) {
+        guard let title = sender.selectedItem?.title else { return }
+        if title == "Save Current as Preset…" { savePreset(); return }
+        guard let b = BackgroundPresets.load(title) else { return }
+        change { $0 = b }
+    }
+
+    private func savePreset() {
+        let alert = NSAlert()
+        alert.messageText = "Save Background Preset"
+        let field = NSTextField(string: "My background")
+        field.frame = NSRect(x: 0, y: 0, width: 220, height: 24)
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        alert.beginSheetModal(for: window!) { [weak self] resp in
+            guard resp == .alertFirstButtonReturn, let self else { return }
+            let name = field.stringValue.trimmingCharacters(in: .whitespaces)
+            guard !name.isEmpty else { return }
+            BackgroundPresets.save(self.editor.state.background, as: name)
+            self.rebuildPresets()
+        }
+    }
+}
+
+/// Background settings saved by name (CleanShot's background presets).
+enum BackgroundPresets {
+    private static let key = "Editor.BackgroundPresets"
+    private static let windowKey = "Editor.WindowBackgroundPreset"
+
+    private static var all: [String: Data] {
+        get { UserDefaults.standard.dictionary(forKey: key) as? [String: Data] ?? [:] }
+        set { UserDefaults.standard.set(newValue, forKey: key) }
+    }
+
+    static var names: [String] { all.keys.sorted() }
+
+    static func save(_ b: BackgroundSettings, as name: String) {
+        guard let data = try? JSONEncoder().encode(EditorProject.Background(b)) else { return }
+        all[name] = data
+    }
+
+    static func load(_ name: String) -> BackgroundSettings? {
+        guard let data = all[name], let b = try? JSONDecoder().decode(EditorProject.Background.self, from: data) else { return nil }
+        return b.settings
+    }
+
+    static func delete(_ name: String) {
+        all[name] = nil
+        if windowPreset == name { windowPreset = nil }
+    }
+
+    /// The preset window captures in the "on a background" style use.
+    static var windowPreset: String? {
+        get { UserDefaults.standard.string(forKey: windowKey) }
+        set { UserDefaults.standard.set(newValue, forKey: windowKey) }
+    }
+}
+
+/// Top-aligned content in a scroll view.
+final class FlippedStackView: NSStackView {
+    override var isFlipped: Bool { true }
 }
 
 final class FillSwatch: NSButton {
@@ -126,6 +303,7 @@ final class FillSwatch: NSButton {
         case .gradient(let i): toolTip = BackgroundSettings.gradients[i].0
         case .solid: toolTip = "Solid color"
         case .wallpaper: toolTip = "Desktop wallpaper"
+        case .image: toolTip = "Image"
         }
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -145,6 +323,11 @@ final class FillSwatch: NSButton {
             NSGradient(starting: g.1, ending: g.2)?.draw(in: path, angle: -45)
         case .solid(let c):
             c.setFill(); path.fill()
+        case .image(let img):
+            NSGraphicsContext.saveGraphicsState()
+            path.addClip()
+            NSImage(cgImage: img, size: .zero).draw(in: r)
+            NSGraphicsContext.restoreGraphicsState()
         case .wallpaper:
             NSColor.systemTeal.setFill(); path.fill()
             if let img = NSImage(systemSymbolName: "photo", accessibilityDescription: nil) {

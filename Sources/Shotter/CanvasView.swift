@@ -119,6 +119,7 @@ final class CanvasView: NSView, NSTextViewDelegate {
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
         clampPan()
+        editor.zoomChanged()
     }
 
     /// Document (image pixel) point for a view point.

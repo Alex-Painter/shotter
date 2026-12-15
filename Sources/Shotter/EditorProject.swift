@@ -13,11 +13,44 @@ struct EditorProject: Codable {
     struct Point: Codable { var x, y: Double }
 
     struct Background: Codable {
-        var fill: String          // none, gradient, solid, wallpaper
+        var fill: String          // none, gradient, solid, wallpaper, image
         var gradient: Int?
         var color: [Double]?
+        var image: Data?
         var padding, cornerRadius, shadow: Double
         var aspect: String
+        var alignment: String?
+
+        init(_ b: BackgroundSettings) {
+            fill = "none"
+            padding = b.padding; cornerRadius = b.cornerRadius; shadow = b.shadow
+            aspect = b.aspect.rawValue
+            alignment = b.alignment.rawValue
+            switch b.fill {
+            case .none: break
+            case .gradient(let i): fill = "gradient"; gradient = i
+            case .solid(let c): fill = "solid"; color = EditorProject.rgba(c)
+            case .wallpaper: fill = "wallpaper"
+            case .image(let img): fill = "image"; image = EditorProject.jpegOrPNG(img)
+            }
+        }
+
+        var settings: BackgroundSettings {
+            var b = BackgroundSettings()
+            switch fill {
+            case "gradient": b.fill = .gradient(gradient ?? 0)
+            case "solid": b.fill = .solid(EditorProject.color(color ?? [1, 1, 1, 1]))
+            case "wallpaper": b.fill = .wallpaper
+            case "image": b.fill = image.flatMap(EditorProject.image).map { .image($0) } ?? .none
+            default: b.fill = .none
+            }
+            b.padding = padding
+            b.cornerRadius = cornerRadius
+            b.shadow = shadow
+            b.aspect = BackgroundSettings.Aspect(rawValue: aspect) ?? .auto
+            b.alignment = alignment.flatMap(BackgroundSettings.Alignment.init(rawValue:)) ?? .center
+            return b
+        }
     }
 
     struct Item: Codable {
@@ -53,16 +86,7 @@ struct EditorProject: Codable {
         self.base = base
         canvas = Rect(x: state.canvas.minX, y: state.canvas.minY, w: state.canvas.width, h: state.canvas.height)
         counterStart = state.counterStart
-        let b = state.background
-        var bg = Background(fill: "none", gradient: nil, color: nil, padding: b.padding, cornerRadius: b.cornerRadius,
-                            shadow: b.shadow, aspect: b.aspect.rawValue)
-        switch b.fill {
-        case .none: break
-        case .gradient(let i): bg.fill = "gradient"; bg.gradient = i
-        case .solid(let c): bg.fill = "solid"; bg.color = EditorProject.rgba(c)
-        case .wallpaper: bg.fill = "wallpaper"
-        }
-        background = bg
+        background = Background(state.background)
         annotations = state.annotations.map { a in
             Item(id: a.id, kind: a.kind.rawValue, color: EditorProject.rgba(a.color), lineWidth: a.lineWidth,
                  points: a.points.map { Point(x: $0.x, y: $0.y) }, text: a.text, fontSize: a.fontSize,
@@ -75,18 +99,7 @@ struct EditorProject: Codable {
         guard let base = EditorProject.image(base) else { return nil }
         var s = EditorState(base: base, canvas: CGRect(x: canvas.x, y: canvas.y, width: canvas.w, height: canvas.h))
         s.counterStart = counterStart
-        var b = BackgroundSettings()
-        switch background.fill {
-        case "gradient": b.fill = .gradient(background.gradient ?? 0)
-        case "solid": b.fill = .solid(EditorProject.color(background.color ?? [1, 1, 1, 1]))
-        case "wallpaper": b.fill = .wallpaper
-        default: b.fill = .none
-        }
-        b.padding = background.padding
-        b.cornerRadius = background.cornerRadius
-        b.shadow = background.shadow
-        b.aspect = BackgroundSettings.Aspect(rawValue: background.aspect) ?? .auto
-        s.background = b
+        s.background = background.settings
         s.annotations = annotations.compactMap { i in
             guard let kind = Annotation.Kind(rawValue: i.kind) else { return nil }
             var a = Annotation(kind: kind, color: EditorProject.color(i.color), lineWidth: i.lineWidth,
@@ -124,6 +137,15 @@ struct EditorProject: Codable {
         let data = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else { return nil }
         CGImageDestinationAddImage(dest, img, nil)
+        return CGImageDestinationFinalize(dest) ? data as Data : nil
+    }
+
+    /// Photos as JPEG (much smaller), anything with transparency as PNG.
+    static func jpegOrPNG(_ img: CGImage) -> Data? {
+        guard !img.hasAlpha else { return png(img) }
+        let data = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(dest, img, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
         return CGImageDestinationFinalize(dest) ? data as Data : nil
     }
 

@@ -20,6 +20,8 @@ final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
             c.window?.representedURL = projectURL
             c.backgroundPanel.sync()
             c.updateStylePopup()
+            // A project with a background reopens with its controls showing.
+            if state.background.enabled { c.toggleBackgroundPanel() }
         }
         open.append(c)
         AppPolicy.windowOpened()
@@ -667,6 +669,56 @@ final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
             state.background.fill = .gradient(0)
         }
         backgroundPanel.sync()
+    }
+
+    /// Even out the empty margins around the content: find the plain
+    /// border color, measure the content inside it, and trim the canvas so
+    /// opposite margins match.
+    func autoBalance() {
+        guard let content = Self.contentBounds(of: state.base) else {
+            Toast.show("Nothing to balance", detail: "The image has no plain margin around its content.")
+            return
+        }
+        let base = CGRect(x: 0, y: 0, width: state.base.width, height: state.base.height)
+        let mx = min(content.minX - base.minX, base.maxX - content.maxX)
+        let my = min(content.minY - base.minY, base.maxY - content.maxY)
+        let balanced = content.insetBy(dx: -mx, dy: -my).integral
+        guard balanced != state.canvas.integral else { Toast.show("Already balanced"); return }
+        pushUndo()
+        state.canvas = balanced
+        canvas.selection = nil
+        if !state.background.enabled { state.background.fill = .gradient(0) }
+        backgroundPanel.sync()
+    }
+
+    /// The bounding box of everything that differs from the image's edge
+    /// color, or nil when the edges aren't one plain color.
+    static func contentBounds(of img: CGImage) -> CGRect? {
+        let w = img.width, h = img.height
+        guard w > 4, h > 4, let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let data = ctx.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+        func px(_ x: Int, _ y: Int) -> (Int, Int, Int, Int) {
+            let i = (y * w + x) * 4
+            return (Int(data[i]), Int(data[i + 1]), Int(data[i + 2]), Int(data[i + 3]))
+        }
+        let corners = [px(0, 0), px(w - 1, 0), px(0, h - 1), px(w - 1, h - 1)]
+        let ref = corners[0]
+        func same(_ a: (Int, Int, Int, Int), _ b: (Int, Int, Int, Int)) -> Bool {
+            abs(a.0 - b.0) + abs(a.1 - b.1) + abs(a.2 - b.2) + abs(a.3 - b.3) <= 24
+        }
+        guard corners.allSatisfy({ same($0, ref) }) else { return nil }
+        var minX = w, minY = h, maxX = -1, maxY = -1
+        for y in 0..<h {
+            for x in 0..<w where !same(px(x, y), ref) {
+                minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y)
+            }
+        }
+        guard maxX >= minX, maxY >= minY else { return nil }
+        // Rows are stored top first, matching document space.
+        return CGRect(x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1)
     }
 
     @objc private func toggleBackgroundPanelAction() { toggleBackgroundPanel(); window?.makeFirstResponder(canvas) }
