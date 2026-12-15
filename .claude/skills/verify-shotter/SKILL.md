@@ -34,6 +34,12 @@ off, launch with `--alt-keys`; smoke.sh then sends ⌥⇧⌘ instead of ⇧⌘. 
 same when another app owns one of the shortcuts (Loom, for example, can take
 ⇧⌘2). Say in the report which keys were used.
 
+smoke.sh refuses to run on ⇧⌘ while the macOS shortcuts are on. Those keys
+would start macOS's own screenshot tool, and its dimmed full-screen overlay
+can stay on the user's screen even after Esc. smoke.sh and cleanup.sh stop
+any macOS screenshot process started after the run began. If smoke.sh had to
+stop one, it reports FAIL system-overlay.
+
 - Builds with `scripts/build-app.sh` (signed with the first Apple Development
   identity in the keychain, else ad-hoc), then starts `build/Shotter.app` with
   saves and history redirected to a fresh run folder,
