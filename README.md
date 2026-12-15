@@ -70,8 +70,27 @@ B background. ⇧⌘C copies and closes, ⌘S saves, ⌥⌘S saves to your folde
 ⌘Z undo, ⌘D duplicate. Drag the middle handle of an arrow to curve it.
 "Drag me" drags the result into any app.
 
-**Pin:** keeps a screenshot on top. Drag to move, scroll to resize, 1–9 for
-opacity, arrows to nudge, right-click → Lock to click through.
+- Each tool has styles: arrow heads and curves, text styles, pixelate, blur
+  or black-out redaction, counter numbering (1, 2, 3 · A, B, C · I, II, III)
+  with a start number, and S / M / L line widths.
+- Colors: eight swatches, any color from the color well, an eyedropper that
+  picks from the screenshot, and favorites (☆) kept between sessions.
+- Crop (K) with free, original or fixed ratios; double-click or Return to
+  apply. Image menu: rotate, flip and Resize Image… (⌥⌘R).
+- Background (B): solid colors, 16 gradients, a custom color or your own
+  image; padding, corner radius, shadow, aspect ratio and a 3×3 alignment
+  grid. Auto Balance centers the content. Save backgrounds as presets and
+  pick one to use for every window capture.
+- ⌘I / ⇧⌘I add another image to the right or below. Zoom with ⌘+ / ⌘− /
+  ⌘0 or pinch.
+- Save as a `.shotter` project to keep annotations editable; open it again
+  later from Finder or the menu bar's Open Image….
+
+**Pin:** keeps a screenshot on top. An area capture pins exactly where it was
+taken. Drag to move, scroll to resize, 1–9 for opacity, arrows to nudge,
+double-click to annotate, right-click → Lock to click through. Unlock
+Pinned Screenshots (menu bar, a shortcut or `shotter://unlock-pins`) makes
+locked pins clickable again.
 
 **History:** menu bar → Capture History. Search finds text inside your
 screenshots.
@@ -80,7 +99,7 @@ screenshots.
 `capture-area`, `capture-window`, `capture-fullscreen`, `capture-previous`,
 `capture-text`, `capture-scrolling`, `self-timer?seconds=3`,
 `open-annotate?path=/path/to/image.png`, `open-clipboard`, `pin-last`,
-`restore-recent`, `toggle-desktop-icons`, `history`, `settings`.
+`unlock-pins`, `restore-recent`, `toggle-desktop-icons`, `history`, `settings`.
 
 Area, text and scrolling captures take a rectangle (points from the top-left
 of the display; `display=2` for the next one) and skip the selection:
