@@ -2,8 +2,9 @@ import AppKit
 import ScreenCaptureKit
 
 /// A still of one display, captured at its native pixel scale.
-struct DisplaySnapshot {
-    let screen: NSScreen
+struct DisplaySnapshot: @unchecked Sendable {
+    /// The display's frame in Cocoa (bottom-left) screen coordinates.
+    let screenFrame: CGRect
     let displayID: CGDirectDisplayID
     let image: CGImage
     /// Pixels per point for `image`.
@@ -63,14 +64,17 @@ enum ScreenCapturer {
         }
         let exclude = ownApp(in: content)
         let keep = content.windows.filter { includingOwnWindows.contains($0.windowID) }
-        let screens = await MainActor.run { NSScreen.screens }
+        let screens: [(id: CGDirectDisplayID, frame: CGRect, scale: CGFloat)] = await MainActor.run {
+            NSScreen.screens.map { (displayID(of: $0), $0.frame, $0.backingScaleFactor) }
+        }
         guard !screens.isEmpty else { throw CaptureError.noDisplays }
 
         return try await withThrowingTaskGroup(of: DisplaySnapshot?.self) { group in
             for screen in screens {
-                let id = displayID(of: screen)
+                let id = screen.id
                 guard let display = content.displays.first(where: { $0.displayID == id }) else { continue }
-                let scale = screen.backingScaleFactor
+                let scale = screen.scale
+                let screenFrame = screen.frame
                 group.addTask {
                     let filter = SCContentFilter(display: display, excludingApplications: exclude, exceptingWindows: keep)
                     let config = SCStreamConfiguration()
@@ -79,7 +83,7 @@ enum ScreenCapturer {
                     config.showsCursor = false
                     config.captureResolution = .best
                     let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-                    return DisplaySnapshot(screen: screen, displayID: id, image: image,
+                    return DisplaySnapshot(screenFrame: screenFrame, displayID: id, image: image,
                                            scale: CGFloat(image.width) / CGFloat(display.width),
                                            globalFrame: CGDisplayBounds(id))
                 }

@@ -44,7 +44,7 @@ final class SelectionOverlay {
                 self?.finish(result)
             }
             windows.append(w)
-            if snap.screen.frame.contains(mouse) { keyWindow = w }
+            if snap.screenFrame.contains(mouse) { keyWindow = w }
         }
         NSApp.activate(ignoringOtherApps: true)
         for w in windows { w.orderFrontRegardless() }
@@ -76,9 +76,9 @@ final class OverlayWindow: NSWindow {
         acceptsMouseMovedEvents = true
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         animationBehavior = .none
-        setFrame(snapshot.screen.frame, display: false)
+        setFrame(snapshot.screenFrame, display: false)
 
-        let container = NSView(frame: NSRect(origin: .zero, size: snapshot.screen.frame.size))
+        let container = NSView(frame: NSRect(origin: .zero, size: snapshot.screenFrame.size))
         container.wantsLayer = true
         // The frozen screen lives in a layer, so moving the mouse only
         // redraws the cheap overlay shapes above it.

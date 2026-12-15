@@ -100,7 +100,7 @@ final class CaptureCoordinator {
         do {
             let snaps = try await snapshotWithIconsHidden()
             let mouse = NSEvent.mouseLocation
-            guard let snap = snaps.first(where: { $0.screen.frame.contains(mouse) }) ?? snaps.first else { return }
+            guard let snap = snaps.first(where: { $0.screenFrame.contains(mouse) }) ?? snaps.first else { return }
             deliver(Capture(image: outputScaled(snap.image, scale: snap.scale), scale: outputScale(snap.scale), kind: .fullscreen))
         } catch { report(error) }
     }
