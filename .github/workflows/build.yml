@@ -1,0 +1,32 @@
+name: Build
+
+on:
+  push:
+    branches: [main, "claude/**"]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_16*.app | sort -V | tail -1)"
+          swift --version
+      - name: Unit tests
+        run: swift test
+      - name: Build app bundle (ad-hoc signed)
+        run: scripts/build-app.sh
+      - name: Check bundle
+        run: |
+          plutil -lint build/Shotter.app/Contents/Info.plist
+          /usr/libexec/PlistBuddy -c "Print :LSUIElement" build/Shotter.app/Contents/Info.plist
+          codesign -dv build/Shotter.app 2>&1 | head -5
+      - name: Zip
+        run: ditto -c -k --keepParent build/Shotter.app Shotter.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Shotter
+          path: Shotter.zip
