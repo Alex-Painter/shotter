@@ -44,7 +44,7 @@ final class SelectionOverlay {
     private func show(snapshots: [DisplaySnapshot], mode: SelectionMode, frozen: Bool,
                       initial: (displayID: CGDirectDisplayID, rect: CGRect)?) {
         previousApp = NSWorkspace.shared.frontmostApplication
-        let allWindows = mode == .scrolling ? ScreenCapturer.visibleWindows() : ScreenCapturer.visibleWindows()
+        let allWindows = ScreenCapturer.visibleWindows()
         let mouse = NSEvent.mouseLocation
         var keyWindow: OverlayWindow?
         for snap in snapshots {
@@ -62,7 +62,7 @@ final class SelectionOverlay {
         NSApp.activate(ignoringOtherApps: true)
         for w in windows { w.orderFrontRegardless() }
         (keyWindow ?? windows.first)?.makeKey()
-        NSCursor.crosshair.set()
+        (mode == .window ? SelectionView.cameraCursor : NSCursor.crosshair).set()
     }
 
     /// Tab: move to the next display (the pointer goes to its center).
@@ -134,7 +134,8 @@ final class OverlayWindow: NSWindow {
 
 final class SelectionView: NSView {
     private let snapshot: DisplaySnapshot
-    private let mode: SelectionMode
+    /// Space switches between area and window picking, as in macOS's own ⇧⌘4.
+    private var mode: SelectionMode
     private let completion: (SelectionResult?) -> Void
     /// Windows on this display in local (view) coordinates, front to back.
     private let windows: [(info: WindowInfo, rect: CGRect)]
@@ -228,8 +229,27 @@ final class SelectionView: NSView {
             if sel.contains(m) { NSCursor.openHand.set(); return }
         }
         if case .moving = drag { NSCursor.closedHand.set(); return }
-        NSCursor.crosshair.set()
+        (mode == .window ? SelectionView.cameraCursor : NSCursor.crosshair).set()
     }
+
+    /// The window-picking cursor, a camera like macOS's own.
+    fileprivate static let cameraCursor: NSCursor = {
+        let config = NSImage.SymbolConfiguration(pointSize: 18, weight: .regular)
+        guard let symbol = NSImage(systemSymbolName: "camera.fill", accessibilityDescription: nil)?.withSymbolConfiguration(config)
+        else { return .pointingHand }
+        let size = NSSize(width: symbol.size.width + 4, height: symbol.size.height + 4)
+        let img = NSImage(size: size, flipped: false) { r in
+            // A white halo so it reads on dark and light windows.
+            for dx in [-1.0, 1.0] { for dy in [-1.0, 1.0] {
+                let tinted = symbol.copy() as! NSImage
+                tinted.lockFocus(); NSColor.white.set(); NSRect(origin: .zero, size: tinted.size).fill(using: .sourceAtop); tinted.unlockFocus()
+                tinted.draw(in: NSRect(x: 2 + dx, y: 2 + dy, width: symbol.size.width, height: symbol.size.height))
+            } }
+            symbol.draw(in: NSRect(x: 2, y: 2, width: symbol.size.width, height: symbol.size.height))
+            return true
+        }
+        return NSCursor(image: img, hotSpot: NSPoint(x: size.width / 2, y: size.height / 2))
+    }()
 
     /// Tab moved the pointer onto / off this display.
     func pointerArrived() {
@@ -391,8 +411,15 @@ final class SelectionView: NSView {
             }
         case 48: // Tab: next display
             (window as? OverlayWindow).map { w in w.overlay?.cycleDisplay(from: w) }
-        case 49: // Space
-            spaceDown = true
+        case 49: // Space: held while dragging moves the selection; otherwise area ⇄ window
+            if anchor == nil, !event.isARepeat, !editable, mode == .area || mode == .window {
+                mode = mode == .area ? .window : .area
+                updateCursor()
+                updateHover()
+                needsDisplay = true
+            } else {
+                spaceDown = true
+            }
         case 123, 124, 125, 126: // arrows: nudge by 1 pt (Shift: 10 pt)
             let step: CGFloat = event.modifierFlags.contains(.shift) ? 10 : 1
             var d = CGPoint.zero

@@ -14,7 +14,8 @@ final class ScrollingCaptureController {
     /// Tallest image we build, in pixels. Past this the capture stops by itself.
     static let maxHeight = 40_000
 
-    static func start(displayID: CGDirectDisplayID, globalRect: CGRect, scale: CGFloat) {
+    /// `autoStart` (from a URL) starts capturing at once, scrolling by itself or not.
+    static func start(displayID: CGDirectDisplayID, globalRect: CGRect, scale: CGFloat, autoStart: Bool? = nil) {
         guard current == nil, globalRect.width >= 20, globalRect.height >= 40 else {
             Toast.show("Select a larger area to scroll")
             return
@@ -22,6 +23,7 @@ final class ScrollingCaptureController {
         let c = ScrollingCaptureController(displayID: displayID, globalRect: globalRect.integral, scale: scale)
         current = c
         c.present()
+        if let auto = autoStart { c.begin(autoScroll: auto) }
     }
 
     private let displayID: CGDirectDisplayID
@@ -44,6 +46,7 @@ final class ScrollingCaptureController {
     private var finishedThumbs: [CGImage] = []
     private var frameCount = 0
     private var stillFrames = 0
+    private var lostFrames = 0
     private var autoScroll = Settings.shared.scrollAutoScroll
     private var running = false
 
@@ -225,11 +228,17 @@ final class ScrollingCaptureController {
         }
         guard image.height == p.frameHeight else { return }
         guard let m = ScrollStitch.match(previous: last, current: rows) else {
-            panel?.warn("Scroll slower — Shotter lost its place")
+            lostFrames += 1
+            panel?.warn(autoScroll ? "The content changed while scrolling" : "Scroll slower, or back up a little")
+            if autoScroll && lostFrames >= 6 {
+                Toast.show("Scrolling stopped", detail: "The content changed too much to stitch.")
+                finish()
+            }
             return
         }
-        if m.offset == 0 { stillFrames += 1; return }
+        if m.offset == 0 { stillFrames += 1; lostFrames = 0; return }
         stillFrames = 0
+        lostFrames = 0
         panel?.warn(nil)
         let index = frameCount
         p.append(frame: index, match: m)

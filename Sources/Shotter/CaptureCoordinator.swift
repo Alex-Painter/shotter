@@ -10,7 +10,32 @@ final class CaptureCoordinator {
     private(set) var lastCapture: Capture?
     private var busy = false
 
+    /// After-capture actions for the capture in progress, when a URL asked
+    /// for specific ones (`action=copy,save`).
+    private var actionOverride: Set<AfterCaptureAction>?
+
     func run(_ cmd: CaptureCommand, parameters: [String: String] = [:]) {
+        if cmd != .status { actionOverride = parameters["action"].map { list in
+            Set(list.split(separator: ",").compactMap { name -> AfterCaptureAction? in
+                switch name.lowercased() {
+                case "overlay", "quickaccess", "showoverlay": return .showOverlay
+                case "copy": return .copy
+                case "save": return .save
+                case "annotate": return .annotate
+                case "pin": return .pin
+                default: return nil
+                }
+            })
+        }.flatMap { $0.isEmpty ? nil : $0 } }
+        // A rectangle in the URL captures it directly, without the overlay:
+        // shotter://capture-area?x=100&y=100&width=640&height=400[&display=2]
+        if [.captureArea, .captureText, .scrollingCapture, .allInOne].contains(cmd), let rect = Self.rect(from: parameters) {
+            let display = Int(parameters["display"] ?? "") ?? 1
+            let intent: AreaIntent = cmd == .captureText ? .text : cmd == .scrollingCapture ? .scrolling : .capture
+            let auto = parameters["autoscroll"].map { $0 == "1" || $0 == "true" }
+            Task { await captureRect(rect, display: display, intent: intent, autoScroll: auto) }
+            return
+        }
         switch cmd {
         case .captureArea: Task { await captureArea(mode: .area) }
         case .captureWindow: Task { await captureArea(mode: .window) }
@@ -95,6 +120,42 @@ final class CaptureCoordinator {
                 guard let image = crop(snap, rect) else { report(error); return }
                 deliver(Capture(image: outputScaled(image, scale: snap.scale), scale: outputScale(snap.scale), kind: .window))
             }
+        }
+    }
+
+    private static func rect(from p: [String: String]) -> CGRect? {
+        guard let x = Double(p["x"] ?? ""), let y = Double(p["y"] ?? ""),
+              let w = Double(p["width"] ?? ""), let h = Double(p["height"] ?? ""), w >= 1, h >= 1 else { return nil }
+        return CGRect(x: x, y: y, width: w, height: h)
+    }
+
+    /// Capture a rectangle given in points from the top-left of display
+    /// `display` (1 is the main display, then left to right).
+    func captureRect(_ rect: CGRect, display: Int, intent: AreaIntent, autoScroll: Bool?) async {
+        guard !busy, !SelectionOverlay.isActive, !ScrollingCaptureController.isActive, ensurePermission() else { return }
+        busy = true
+        defer { busy = false }
+        let snaps: [DisplaySnapshot]
+        do { snaps = try await snapshotWithIconsHidden() } catch { report(error); return }
+        let main = CGMainDisplayID()
+        let ordered = snaps.sorted { a, b in
+            if (a.displayID == main) != (b.displayID == main) { return a.displayID == main }
+            return a.globalFrame.minX < b.globalFrame.minX
+        }
+        guard (1...ordered.count).contains(display) else { Toast.show("No display \(display)"); return }
+        let snap = ordered[display - 1]
+        let local = rect.intersection(CGRect(origin: .zero, size: snap.globalFrame.size))
+        guard local.width >= 1, local.height >= 1 else { Toast.show("That area is off the screen"); return }
+        let global = local.offsetBy(dx: snap.globalFrame.minX, dy: snap.globalFrame.minY)
+        Settings.shared.previousArea = (snap.displayID, global)
+        switch intent {
+        case .scrolling:
+            ScrollingCaptureController.start(displayID: snap.displayID, globalRect: global, scale: snap.scale, autoStart: autoScroll)
+        case .text:
+            if let image = crop(snap, local) { TextRecognizer.recognizeAndCopy(image) }
+        case .capture:
+            guard let image = crop(snap, local) else { return }
+            deliver(Capture(image: outputScaled(image, scale: snap.scale), scale: outputScale(snap.scale), kind: .area))
         }
     }
 
@@ -234,7 +295,8 @@ final class CaptureCoordinator {
     func deliver(_ capture: Capture) {
         lastCapture = capture
         if Settings.shared.playSound { Shutter.play() }
-        let actions = Settings.shared.afterCaptureActions
+        let actions = actionOverride ?? Settings.shared.afterCaptureActions
+        actionOverride = nil
         var notes: [String] = []
         if actions.contains(.save) {
             if capture.saveToFolder() != nil { notes.append("Saved") } else { notes.append("Couldn't save") }

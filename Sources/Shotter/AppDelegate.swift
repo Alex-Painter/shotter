@@ -3,8 +3,35 @@ import ShotterCore
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
+    /// Another Shotter already running (say /Applications and a dev build):
+    /// this one hands over what it was opened with and quits, so hotkeys and
+    /// the menu bar icon never exist twice.
+    private var runningInstance: NSRunningApplication?
+    private var forwarded = false
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        let me = ProcessInfo.processInfo.processIdentifier
+        runningInstance = NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "dev.shotter.Shotter")
+            .first { $0.processIdentifier != me && !$0.isTerminated }
+    }
+
+    private func forward(_ urls: [URL]) {
+        guard let other = runningInstance, let appURL = other.bundleURL else { return }
+        forwarded = true
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = false
+        NSWorkspace.shared.open(urls, withApplicationAt: appURL, configuration: config) { _, error in
+            if let error { NSLog("shotter: couldn't hand over to the running instance: \(error)") }
+        }
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if runningInstance != nil {
+            NSLog("shotter: another instance is running (pid \(runningInstance!.processIdentifier)); handing over and quitting")
+            if !forwarded, let settings = URL(string: "shotter://settings") { forward([settings]) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { NSApp.terminate(nil) }
+            return
+        }
         buildMainMenu()
         buildStatusItem()
 
@@ -26,6 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
+        if runningInstance != nil { forward(urls); return }
         for url in urls {
             if let cmd = URLCommand(url: url) {
                 MainActor.assumeIsolated { CaptureCoordinator.shared.run(cmd.command, parameters: cmd.parameters) }

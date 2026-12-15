@@ -206,7 +206,7 @@ struct CaptureSettings: View {
                 }
             }
             Section {
-                Text("While selecting: drag for an area, click a window to capture it, Space to toggle area and window, Shift for a square, Option to draw from the center, arrow keys to nudge (Shift: 10), Tab to switch displays, Return to capture the hovered window, Esc to cancel.")
+                Text("While selecting: drag for an area, click a window to capture it, Space to switch area and window (hold it while dragging to move), Shift for a square, Option to draw from the center, arrow keys to nudge (Shift: 10), Tab to switch displays, Return to capture the hovered window, Esc to cancel.")
                     .font(.callout).foregroundStyle(.secondary)
             }
         }

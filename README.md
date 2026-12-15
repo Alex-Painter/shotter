@@ -40,16 +40,25 @@ Other targets: `make run` (build and launch from ./build), `make test`,
 | --- | --- |
 | ⇧⌘4 | Capture area (click a window instead of dragging to capture the window) |
 | ⇧⌘5 | Capture window |
-| ⇧⌘3 | Capture fullscreen |
+| ⇧⌘3 | Capture fullscreen (or every display: Settings → Screenshots) |
 | ⇧⌘6 | Capture previous area |
+| ⇧⌘7 | Scrolling capture: select, Start, scroll (or let it auto-scroll), Done |
 | ⇧⌘2 | Capture text (OCR) to the clipboard |
 | ⇧⌘8 | Self-timer, then select an area |
+| none | All-In-One: one adjustable selection, then Capture, Scrolling or Text |
 
-All shortcuts can be changed in Settings → Shortcuts.
+All shortcuts can be changed in Settings → Shortcuts, and every command is in
+the menu bar menu.
 
-**While selecting:** hold Space to move the selection, Shift for a square,
-Option to draw from the center, arrow keys to nudge a point (Shift: 10),
-Return to capture the window under the pointer (or the screen), Esc to cancel.
+**While selecting:** Space switches between area and window (hold it while
+dragging to move the selection), Shift for a square, Option to draw from the
+center, arrow keys to nudge a point (Shift: 10), Tab to move to the next
+display, Return to capture the window under the pointer (or the screen), Esc
+to cancel. In All-In-One, drag the handles or type a size, then press Return
+(or C), S for scrolling, T for text.
+
+**After capture:** any mix of Quick Access overlay, copy, save, annotate and
+pin (Settings → General).
 
 **Quick Access thumbnail:** hover for Copy / Save / Annotate / Pin, or use
 ⌘C ⌘S ⌘E ⌘P ⌘W. Drag it into any app. Swipe it toward the edge to dismiss.
@@ -67,10 +76,18 @@ opacity, arrows to nudge, right-click → Lock to click through.
 **History:** menu bar → Capture History. Search finds text inside your
 screenshots.
 
-**URL scheme** for Raycast, Alfred or scripts: `shotter://capture-area`,
-`capture-window`, `capture-fullscreen`, `capture-previous`, `capture-text`,
-`self-timer?seconds=3`, `open-annotate?path=/path/to/image.png`, `pin-last`,
-`history`, `settings`.
+**URL scheme** for Raycast, Alfred or scripts: `shotter://all-in-one`,
+`capture-area`, `capture-window`, `capture-fullscreen`, `capture-previous`,
+`capture-text`, `capture-scrolling`, `self-timer?seconds=3`,
+`open-annotate?path=/path/to/image.png`, `open-clipboard`, `pin-last`,
+`restore-recent`, `toggle-desktop-icons`, `history`, `settings`.
+
+Area, text and scrolling captures take a rectangle (points from the top-left
+of the display; `display=2` for the next one) and skip the selection:
+`shotter://capture-area?x=100&y=100&width=640&height=400`.
+`capture-scrolling?…&autoscroll=1` starts scrolling straight away.
+Any capture takes `action=copy,save,annotate,pin,overlay` to override the
+after-capture actions once.
 
 ## Development
 

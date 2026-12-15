@@ -16,11 +16,18 @@ load_instance() {
   source "$RUN_DIR/instance.env"
 }
 
+# Send a shotter:// URL to the app this run launched. A bare `open URL`
+# lets Launch Services pick any registered copy (say /Applications/Shotter.app)
+# and start a second instance; naming the app sends it to the running one.
+open_url() {
+  if [[ -n "${APP:-}" && -d "${APP:-}" ]]; then open -g -a "$APP" "$1"; else open -g "$1"; fi
+}
+
 # Ask the running app to write its status JSON, and wait for a fresh one.
 request_status() {
   local out="$1"
   rm -f "$out"
-  open -g "shotter://status?path=$out"
+  open_url "shotter://status?path=$out"
   for _ in $(seq 1 50); do
     [[ -s "$out" ]] && return 0
     sleep 0.1

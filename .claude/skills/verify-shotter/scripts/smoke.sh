@@ -73,7 +73,7 @@ j_ocr() {
 
 # Fullscreen via the URL scheme (the Raycast/launcher path).
 j_fullscreen() {
-  open -g "shotter://capture-fullscreen"; sleep 1.5
+  open_url "shotter://capture-fullscreen"; sleep 1.5
   local w kind; w="$(st lastCapture.pixelWidth)"; kind="$(st lastCapture.kind)"
   [[ "$kind" == "fullscreen" && "$w" -ge "$((DW * S - 1))" ]] && pass fullscreen "${w}px wide" || fail fullscreen "kind=$kind width=$w (want $((DW * S)))"
 }
@@ -87,7 +87,7 @@ j_previous() {
 
 # Annotate: open the fixture in the editor, draw an arrow (A), ⇧⌘C copies and closes.
 j_annotate() {
-  open -g "shotter://open-annotate?path=$FIXTURE"; sleep 2
+  open_url "shotter://open-annotate?path=$FIXTURE"; sleep 2
   local frames; frames="$(st editorFrames)"
   [[ "$(st editorsOpen)" -ge 1 ]] || { fail annotate "editor didn't open"; return; }
   read -r X Y W H <<<"$(python3 -c 'import json,sys; f=json.loads(sys.argv[1])[-1]; print(*f)' "$frames")"
@@ -106,7 +106,7 @@ j_annotate() {
 
 # Pin the last capture, nudge it with an arrow key, close it with Esc.
 j_pin() {
-  open -g "shotter://pin-last"; sleep 1
+  open_url "shotter://pin-last"; sleep 1
   local n f1 f2; n="$(st pins)"; f1="$(st pinFrames)"
   [[ "$n" -ge 1 ]] || { fail pin "no pin appeared"; return; }
   read -r X Y W H <<<"$(python3 -c 'import json,sys; f=json.loads(sys.argv[1])[-1]; print(*f)' "$f1")"
