@@ -43,3 +43,21 @@ for k in sys.argv[2].split("."):
     d = d.get(k) if isinstance(d, dict) else None
 print("" if d is None else (json.dumps(d) if isinstance(d,(dict,list)) else d))' "$1" "$2"
 }
+
+# macOS's own screenshot tool (screencapture -i/-U plus screencaptureui)
+# starts when a ⇧⌘3/4/5 press reaches macOS instead of Shotter. Its dimmed,
+# full-screen overlay sits above everything. If our synthetic keys started
+# it and Esc didn't reach it, it stays up. Stop only copies started at or
+# after the given epoch second, so the user's own sessions are left alone.
+stop_stray_system_screenshot() {
+  local since="$1" pid started stopped=0
+  for pid in $(pgrep -x screencapture) $(pgrep -f 'screencaptureui.app/Contents/MacOS/screencaptureui'); do
+    started="$(date -j -f '%a %b %d %T %Y' "$(ps -o lstart= -p "$pid" | sed 's/  */ /g;s/^ //')" +%s 2>/dev/null)" || continue
+    [[ -n "$started" && "$started" -ge "$since" ]] || continue
+    kill -INT "$pid" 2>/dev/null; sleep 0.5
+    kill -0 "$pid" 2>/dev/null && kill -KILL "$pid" 2>/dev/null
+    echo "==> Stopped macOS screenshot tool pid $pid that this run's keys started"
+    stopped=1
+  done
+  return $((1 - stopped))
+}

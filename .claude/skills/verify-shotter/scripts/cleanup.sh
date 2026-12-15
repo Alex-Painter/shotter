@@ -12,6 +12,10 @@ if kill -0 "$PID" 2>/dev/null && ps -o command= -p "$PID" | grep -q "$APP/Conten
   echo "==> Stopped pid $PID"
 fi
 
+# A ⇧⌘ key that reached macOS can leave its screenshot overlay on screen.
+RUN_EPOCH="$(stat -f %B "$RUN_DIR" 2>/dev/null || echo 0)"
+stop_stray_system_screenshot "$RUN_EPOCH" || true
+
 # Close the fixture Preview windows this run opened, if any.
 if [[ -f "$RUN_DIR/opened-fixture" ]]; then
   osascript -e 'tell application "Preview" to close (every window whose name contains "ocr-fixture")' >/dev/null 2>&1 || true

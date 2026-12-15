@@ -15,6 +15,19 @@ FIXTURE="$SKILL_DIR/fixtures/ocr-fixture.png"
 LOG="$RUN_DIR/smoke.md"
 fails=0
 M="${KEYMOD:-cmd+shift}"   # cmd+shift+alt when launched with --alt-keys
+RUN_START="$(date +%s)"
+
+# With the macOS screenshot shortcuts on, ⇧⌘3/4/5 go to macOS: every journey
+# fails and macOS's own overlay can be left on the user's screen. Refuse.
+if [[ "$M" != *alt* ]]; then
+  request_status "$RUN_DIR/data/s.json" >/dev/null
+  sys="$(json_get "$RUN_DIR/data/s.json" systemScreenshotShortcutsDisabled)"
+  if [[ "$sys" != "True" && "$sys" != "true" ]]; then
+    echo "The macOS screenshot shortcuts are on, so ⇧⌘ keys would reach macOS, not Shotter." >&2
+    echo "Turn them off (Shotter's setup window) or relaunch with launch.sh --alt-keys." >&2
+    exit 2
+  fi
+fi
 
 st() { request_status "$RUN_DIR/data/s.json" >/dev/null && json_get "$RUN_DIR/data/s.json" "$1"; }
 pass() { echo "PASS $1: $2" | tee -a "$LOG"; }
@@ -142,5 +155,9 @@ for j in "${JOURNEYS[@]}"; do
   "j_$j"
   sleep 0.5
 done
+# No journey may leave macOS's own screenshot overlay on screen.
+if stop_stray_system_screenshot "$RUN_START"; then
+  fail system-overlay "a key reached macOS and left its screenshot overlay up (stopped it)"
+fi
 echo "Smoke: $fails failure(s). Log: $LOG"
 [[ $fails == 0 ]]
