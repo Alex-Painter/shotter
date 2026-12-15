@@ -27,6 +27,9 @@ final class Capture {
     let date = Date()
     /// Where the user saved it, if they did.
     var savedURL: URL?
+    /// The screen area it came from, in global top-left points, for area
+    /// captures. A pin opens right there, over what was captured.
+    var screenRect: CGRect?
     private var tempURL: URL?
 
     init(image: CGImage, scale: CGFloat, kind: CaptureKind) {

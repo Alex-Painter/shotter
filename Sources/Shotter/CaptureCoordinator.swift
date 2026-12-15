@@ -61,6 +61,8 @@ final class CaptureCoordinator {
             annotateClipboard()
         case .pinLast:
             if let c = QuickAccessController.shared.newest ?? lastCapture { PinWindow.pin(c) } else { NSSound.beep() }
+        case .unlockPins:
+            PinWindow.unlockAll()
         case .history:
             HistoryWindowController.show()
         case .settings:
@@ -112,7 +114,9 @@ final class CaptureCoordinator {
                 TextRecognizer.recognizeAndCopy(image)
                 return
             }
-            deliver(Capture(image: outputScaled(image, scale: source.scale), scale: outputScale(source.scale), kind: .area))
+            let c = Capture(image: outputScaled(image, scale: source.scale), scale: outputScale(source.scale), kind: .area)
+            c.screenRect = SelectionGeometry.integral(rect).offsetBy(dx: snap.globalFrame.minX, dy: snap.globalFrame.minY)
+            deliver(c)
         case .window(let snap, let info, let rect):
             do {
                 let style = Settings.shared.windowCaptureStyle
@@ -159,7 +163,9 @@ final class CaptureCoordinator {
             if let image = crop(snap, local) { TextRecognizer.recognizeAndCopy(image) }
         case .capture:
             guard let image = crop(snap, local) else { return }
-            deliver(Capture(image: outputScaled(image, scale: snap.scale), scale: outputScale(snap.scale), kind: .area))
+            let c = Capture(image: outputScaled(image, scale: snap.scale), scale: outputScale(snap.scale), kind: .area)
+            c.screenRect = global
+            deliver(c)
         }
     }
 
@@ -213,7 +219,9 @@ final class CaptureCoordinator {
             }
             let local = prev.rect.offsetBy(dx: -snap.globalFrame.minX, dy: -snap.globalFrame.minY)
             guard let img = crop(snap, local) else { return }
-            deliver(Capture(image: outputScaled(img, scale: snap.scale), scale: outputScale(snap.scale), kind: .previous))
+            let c = Capture(image: outputScaled(img, scale: snap.scale), scale: outputScale(snap.scale), kind: .previous)
+            c.screenRect = prev.rect
+            deliver(c)
         } catch { report(error) }
     }
 

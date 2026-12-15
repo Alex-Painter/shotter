@@ -33,7 +33,13 @@ final class PinWindow: NSPanel {
         // Fit big captures to 60% of the screen.
         let k = min(1, min(vf.width * 0.6 / size.width, vf.height * 0.6 / size.height))
         let s = NSSize(width: size.width * k, height: size.height * k)
-        let origin = NSPoint(x: vf.midX - s.width / 2, y: vf.midY - s.height / 2)
+        var origin = NSPoint(x: vf.midX - s.width / 2, y: vf.midY - s.height / 2)
+        // An area capture pins in place, exactly over what was captured.
+        if k == 1, let r = capture.screenRect {
+            let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
+            let cocoa = NSRect(x: r.minX, y: primaryHeight - r.maxY, width: s.width, height: s.height)
+            if NSScreen.screens.contains(where: { $0.visibleFrame.intersects(cocoa) }) { origin = cocoa.origin }
+        }
         super.init(contentRect: NSRect(origin: origin, size: s), styleMask: [.borderless, .nonactivatingPanel, .resizable],
                    backing: .buffered, defer: false)
         level = .floating
@@ -189,7 +195,10 @@ final class PinContentView: NSView {
             pin.close()
             return
         }
-        super.mouseDown(with: event)
+        // Drag anywhere to move. Asking the window server directly works
+        // whatever the view's opacity (background dragging does not).
+        guard let pin, !pin.locked else { return }
+        pin.performDrag(with: event)
     }
 
     override func rightMouseDown(with event: NSEvent) {

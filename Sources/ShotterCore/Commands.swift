@@ -17,6 +17,7 @@ public enum CaptureCommand: String, CaseIterable, Codable {
     case pickColor = "pick-color"
     case openAnnotate = "open-annotate"
     case pinLast = "pin-last"
+    case unlockPins = "unlock-pins"
     case history = "history"
     case settings = "settings"
     /// Writes a JSON status report (for scripts and the verification skill).
@@ -38,6 +39,7 @@ public enum CaptureCommand: String, CaseIterable, Codable {
         case .pickColor: return "Pick Color"
         case .openAnnotate: return "Open Image…"
         case .pinLast: return "Pin Last Capture"
+        case .unlockPins: return "Unlock Pinned Screenshots"
         case .history: return "Capture History…"
         case .settings: return "Settings…"
         case .status: return "Write Status"
@@ -48,6 +50,7 @@ public enum CaptureCommand: String, CaseIterable, Codable {
     public static let hotkeyable: [CaptureCommand] = [
         .allInOne, .captureArea, .captureWindow, .captureFullscreen, .capturePrevious, .scrollingCapture,
         .captureText, .selfTimer, .pinLast, .annotateClipboard, .openAnnotate, .history, .toggleDesktopIcons, .restoreRecent, .pickColor,
+        .unlockPins,
     ]
 }
 

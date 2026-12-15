@@ -49,6 +49,7 @@ enum StatusReport {
             "pins": PinWindow.all.count,
             "pinFrames": pinFrames,
             "pinsLocked": PinWindow.all.filter(\.locked).count,
+            "pinOpacities": PinWindow.all.map { Double(($0.alphaValue * 100).rounded()) / 100 },
             "editorsOpen": AnnotateWindowController.openCount,
             "editorFrames": editorFrames,
             "selectionOverlayActive": SelectionOverlay.isActive,
