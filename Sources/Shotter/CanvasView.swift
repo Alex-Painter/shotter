@@ -239,7 +239,9 @@ final class CanvasView: NSView, NSTextViewDelegate {
             grip.move(to: CGPoint(x: x + sx * g, y: y)); grip.line(to: CGPoint(x: x, y: y)); grip.line(to: CGPoint(x: x, y: y + sy * g))
         }
         grip.stroke()
-        let px = "\(Int(crop.width / renderer.scale)) × \(Int(crop.height / renderer.scale))  ↩ to crop"
+        // The size the crop will have once applied (it snaps to whole pixels).
+        let applied = crop.integral
+        let px = "\(Int((applied.width / renderer.scale).rounded())) × \(Int((applied.height / renderer.scale).rounded()))  ↩ to crop"
         let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11, weight: .medium), .foregroundColor: NSColor.white]
         let sz = (px as NSString).size(withAttributes: attrs)
         let box = CGRect(x: r.minX, y: max(outRect.minY, r.minY - sz.height - 10), width: sz.width + 12, height: sz.height + 6)

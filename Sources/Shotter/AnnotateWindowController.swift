@@ -95,10 +95,15 @@ final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
         win.minSize = NSSize(width: 720, height: 420)
         win.isReleasedWhenClosed = false
         win.appearance = NSAppearance(named: .darkAqua)
-        win.center()
         super.init(window: win)
         win.delegate = self
         buildUI()
+        // Wide enough for the toolbar's essentials, never wider than the screen.
+        win.minSize.width = min(essentialToolbarWidth(), screen.width)
+        if win.frame.width < win.minSize.width { win.setContentSize(NSSize(width: win.minSize.width, height: h)) }
+        if win.frame.width > screen.width { win.setContentSize(NSSize(width: screen.width, height: h)) }
+        fitToolbar()
+        win.center()
         setTool(Tool(rawValue: UserDefaults.standard.string(forKey: "Editor.Tool") ?? "") ?? .arrow)
         updateInfo()
     }
@@ -223,6 +228,13 @@ final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
         redoB.toolTip = "Redo (⇧⌘Z)"
         top.addArrangedSubview(undoB)
         top.addArrangedSubview(redoB)
+        // A narrow window drops the extras rather than clipping the bar:
+        // favorites first, then the eyedropper and color well, then the
+        // last swatches (see fitToolbar).
+        top.setClippingResistancePriority(.defaultLow, for: .horizontal)
+        top.detachesHiddenViews = true
+        optionalToolbarItems = [favoritesStack, addFav, picker, colorWell] + swatches.suffix(4).reversed()
+        topBar = top
 
         // Bottom bar: drag handle, info, actions.
         let bottom = NSStackView()
@@ -287,6 +299,45 @@ final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private var backgroundPanelWidth: NSLayoutConstraint!
+    private var topBar: NSStackView!
+    private var optionalToolbarItems: [NSView] = []
+    private var autoHiddenItems: [NSView] = []
+
+    /// What the top bar needs for the items now showing.
+    private func toolbarWidth() -> CGFloat {
+        guard let top = topBar else { return 0 }
+        let shown = top.arrangedSubviews.filter { !$0.isHidden }
+        let items = shown.reduce(0) { $0 + $1.fittingSize.width }
+        return top.edgeInsets.left + top.edgeInsets.right + items + top.spacing * CGFloat(max(0, shown.count - 1))
+    }
+
+    /// Show as many optional toolbar items as the window width allows.
+    func fitToolbar() {
+        guard topBar != nil, let width = window?.contentView?.bounds.width else { return }
+        autoHiddenItems.forEach { $0.isHidden = false }
+        autoHiddenItems = []
+        for v in optionalToolbarItems where toolbarWidth() > width {
+            guard !v.isHidden else { continue }
+            v.isHidden = true
+            autoHiddenItems.append(v)
+        }
+    }
+
+    /// The narrowest the window can be with every optional item dropped,
+    /// with room for the widest per-tool controls (the style menu plus the
+    /// strength slider or the counter start field).
+    private func essentialToolbarWidth() -> CGFloat {
+        let perTool: [NSView] = [stylePopup, strengthSlider, counterStartBox].compactMap { $0 }
+        let shown = (optionalToolbarItems + perTool).filter { !$0.isHidden }
+        shown.forEach { $0.isHidden = true }
+        defer { shown.forEach { $0.isHidden = false } }
+        let gap = topBar?.spacing ?? 0
+        let widest = stylePopup.fittingSize.width + gap
+            + max(strengthSlider.fittingSize.width, counterStartBox.fittingSize.width) + gap
+        return toolbarWidth() + widest
+    }
+
+    func windowDidResize(_ notification: Notification) { fitToolbar() }
 
     private func separator() -> NSView {
         let v = NSBox()
@@ -470,6 +521,7 @@ final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
             stylePopup.isHidden = false
             strengthSlider?.isHidden = true
             counterStartBox?.isHidden = true
+            fitToolbar()
             return
         }
         switch kind {
@@ -501,6 +553,7 @@ final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
             strengthSlider.toolTip = kind == .spotlight ? "How dark the rest gets" : "Strength"
         }
         counterStartBox?.isHidden = kind != .counter
+        fitToolbar()
         counterStartField?.integerValue = state.counterStart
         counterStartStepper?.integerValue = state.counterStart
     }
@@ -633,11 +686,11 @@ final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
     // MARK: Canvas growth & images
 
     /// Drawing past the edge grows the canvas (with transparency), as in CleanShot.
-    func growCanvas(toFit a: Annotation) {
+    func growCanvas(toFit a: Annotation, margin points: CGFloat = 8) {
         guard a.kind != .redact, a.kind != .spotlight else { return }
         let b = a.bounds.integral
         guard !state.canvas.contains(b) else { return }
-        let margin = 8 * renderer.scale
+        let margin = points * renderer.scale
         state.canvas = state.canvas.union(b.insetBy(dx: -margin, dy: -margin)).integral
     }
 
@@ -652,7 +705,8 @@ final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
         a.image = img
         pushUndo()
         state.annotations.append(a)
-        growCanvas(toFit: a)
+        // Flush with the left edge: no extra transparent strip beside it.
+        growCanvas(toFit: a, margin: 0)
         canvas.selection = a.id
     }
 
