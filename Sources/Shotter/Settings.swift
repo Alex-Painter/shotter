@@ -1,15 +1,17 @@
 import AppKit
 import ShotterCore
 
+/// What happens after a capture. Like CleanShot these combine: show the
+/// overlay and also copy, or save and also pin, and so on.
 enum AfterCaptureAction: String, CaseIterable {
     case showOverlay, copy, save, annotate, pin
     var title: String {
         switch self {
         case .showOverlay: return "Show Quick Access Overlay"
-        case .copy: return "Copy to clipboard"
-        case .save: return "Save to folder"
-        case .annotate: return "Open annotator"
-        case .pin: return "Pin to screen"
+        case .copy: return "Copy file to clipboard"
+        case .save: return "Save"
+        case .annotate: return "Open Annotate tool"
+        case .pin: return "Pin to the screen"
         }
     }
 }
@@ -22,6 +24,37 @@ enum OverlayCorner: String, CaseIterable {
         case .bottomRight: return "Bottom right"
         case .topLeft: return "Top left"
         case .topRight: return "Top right"
+        }
+    }
+    var isLeft: Bool { self == .bottomLeft || self == .topLeft }
+    var isBottom: Bool { self == .bottomLeft || self == .bottomRight }
+}
+
+enum OverlaySize: String, CaseIterable {
+    case small, medium, large
+    var title: String { rawValue.capitalized }
+    var factor: CGFloat { switch self { case .small: return 0.75; case .medium: return 1; case .large: return 1.35 } }
+}
+
+/// What an auto-closing overlay does with its capture.
+enum OverlayCloseAction: String, CaseIterable {
+    case close, save
+    var title: String { self == .close ? "Close (keep in history)" : "Save to folder" }
+}
+
+enum OverlayDisplay: String, CaseIterable {
+    case withCursor, main
+    var title: String { self == .withCursor ? "Display with the pointer" : "Main display" }
+}
+
+/// How window captures look.
+enum WindowCaptureStyle: String, CaseIterable {
+    case shadow, transparent, background
+    var title: String {
+        switch self {
+        case .shadow: return "Transparent with shadow"
+        case .transparent: return "Transparent, no shadow"
+        case .background: return "On a background"
         }
     }
 }
@@ -38,18 +71,27 @@ final class Settings {
             "SaveFolder": (FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first?.path ?? NSHomeDirectory()),
             "ImageFormat": ImageFormat.png.rawValue,
             "JPEGQuality": 0.9,
+            "FileNamePattern": FileNaming.defaultPattern,
+            "RetinaSuffix": true,
             "AfterCapture": AfterCaptureAction.showOverlay.rawValue,
             "AlsoCopyToClipboard": false,
             "OverlayCorner": OverlayCorner.bottomLeft.rawValue,
+            "OverlaySize": OverlaySize.medium.rawValue,
             "OverlayAutoCloseSeconds": 0,
+            "OverlayAutoCloseAction": OverlayCloseAction.close.rawValue,
+            "OverlayDisplay": OverlayDisplay.withCursor.rawValue,
             "ShowMagnifier": true,
             "ShowCrosshair": true,
+            "FreezeScreen": true,
+            "DimScreen": true,
             "RetinaOutput": true,
-            "WindowShadow": true,
+            "WindowCaptureStyle": WindowCaptureStyle.shadow.rawValue,
+            "FullscreenAllDisplays": false,
             "PlaySound": true,
             "HasCompletedOnboarding": false,
             "HideDesktopIcons": false,
             "SelfTimerSeconds": 5,
+            "ScrollAutoScroll": true,
         ])
     }
 
@@ -63,32 +105,90 @@ final class Settings {
             .appendingPathComponent("Shotter", isDirectory: true)
     }
 
+    private func bool(_ k: String) -> Bool { d.bool(forKey: k) }
+
     var saveFolder: URL {
         get { URL(fileURLWithPath: (d.string(forKey: "SaveFolder")! as NSString).expandingTildeInPath, isDirectory: true) }
         set { d.set(newValue.path, forKey: "SaveFolder") }
     }
     var imageFormat: ImageFormat {
-        get { ImageFormat(rawValue: d.string(forKey: "ImageFormat") ?? "") ?? .png }
+        get {
+            let f = ImageFormat(rawValue: d.string(forKey: "ImageFormat") ?? "") ?? .png
+            return Capture.canEncode(f) ? f : .png
+        }
         set { d.set(newValue.rawValue, forKey: "ImageFormat") }
     }
     var jpegQuality: Double { get { d.double(forKey: "JPEGQuality") } set { d.set(newValue, forKey: "JPEGQuality") } }
-    var afterCapture: AfterCaptureAction {
-        get { AfterCaptureAction(rawValue: d.string(forKey: "AfterCapture") ?? "") ?? .showOverlay }
-        set { d.set(newValue.rawValue, forKey: "AfterCapture") }
+    var fileNamePattern: String {
+        get { d.string(forKey: "FileNamePattern") ?? FileNaming.defaultPattern }
+        set { d.set(newValue, forKey: "FileNamePattern") }
     }
-    var alsoCopyToClipboard: Bool { get { d.bool(forKey: "AlsoCopyToClipboard") } set { d.set(newValue, forKey: "AlsoCopyToClipboard") } }
+    var retinaSuffix: Bool { get { bool("RetinaSuffix") } set { d.set(newValue, forKey: "RetinaSuffix") } }
+
+    /// The after-capture actions. Stored as a list; `-AfterCapture X` on the
+    /// command line (or the old single-choice key) wins, so scripts can pin
+    /// the behavior for a run.
+    var afterCaptureActions: Set<AfterCaptureAction> {
+        get {
+            let args = d.volatileDomain(forName: UserDefaults.argumentDomain)
+            if args["AfterCaptureActions"] == nil, let one = args["AfterCapture"] as? String,
+               let a = AfterCaptureAction(rawValue: one) {
+                return [a]
+            }
+            if let list = d.array(forKey: "AfterCaptureActions") as? [String] {
+                return Set(list.compactMap(AfterCaptureAction.init(rawValue:)))
+            }
+            var s: Set<AfterCaptureAction> = [AfterCaptureAction(rawValue: d.string(forKey: "AfterCapture") ?? "") ?? .showOverlay]
+            if bool("AlsoCopyToClipboard") { s.insert(.copy) }
+            return s
+        }
+        set { d.set(AfterCaptureAction.allCases.filter(newValue.contains).map(\.rawValue), forKey: "AfterCaptureActions") }
+    }
+    /// The first action, for status reports and simple displays.
+    var afterCapture: AfterCaptureAction {
+        AfterCaptureAction.allCases.first(where: afterCaptureActions.contains) ?? .showOverlay
+    }
     var overlayCorner: OverlayCorner {
         get { OverlayCorner(rawValue: d.string(forKey: "OverlayCorner") ?? "") ?? .bottomLeft }
         set { d.set(newValue.rawValue, forKey: "OverlayCorner") }
     }
+    var overlaySize: OverlaySize {
+        get { OverlaySize(rawValue: d.string(forKey: "OverlaySize") ?? "") ?? .medium }
+        set { d.set(newValue.rawValue, forKey: "OverlaySize") }
+    }
     var overlayAutoCloseSeconds: Int { get { d.integer(forKey: "OverlayAutoCloseSeconds") } set { d.set(newValue, forKey: "OverlayAutoCloseSeconds") } }
-    var showMagnifier: Bool { get { d.bool(forKey: "ShowMagnifier") } set { d.set(newValue, forKey: "ShowMagnifier") } }
-    var showCrosshair: Bool { get { d.bool(forKey: "ShowCrosshair") } set { d.set(newValue, forKey: "ShowCrosshair") } }
-    var retinaOutput: Bool { get { d.bool(forKey: "RetinaOutput") } set { d.set(newValue, forKey: "RetinaOutput") } }
-    var windowShadow: Bool { get { d.bool(forKey: "WindowShadow") } set { d.set(newValue, forKey: "WindowShadow") } }
-    var playSound: Bool { get { d.bool(forKey: "PlaySound") } set { d.set(newValue, forKey: "PlaySound") } }
-    var hideDesktopIcons: Bool { get { d.bool(forKey: "HideDesktopIcons") } set { d.set(newValue, forKey: "HideDesktopIcons") } }
-    var hasCompletedOnboarding: Bool { get { d.bool(forKey: "HasCompletedOnboarding") } set { d.set(newValue, forKey: "HasCompletedOnboarding") } }
+    var overlayAutoCloseAction: OverlayCloseAction {
+        get { OverlayCloseAction(rawValue: d.string(forKey: "OverlayAutoCloseAction") ?? "") ?? .close }
+        set { d.set(newValue.rawValue, forKey: "OverlayAutoCloseAction") }
+    }
+    var overlayDisplay: OverlayDisplay {
+        get { OverlayDisplay(rawValue: d.string(forKey: "OverlayDisplay") ?? "") ?? .withCursor }
+        set { d.set(newValue.rawValue, forKey: "OverlayDisplay") }
+    }
+    var showMagnifier: Bool { get { bool("ShowMagnifier") } set { d.set(newValue, forKey: "ShowMagnifier") } }
+    var showCrosshair: Bool { get { bool("ShowCrosshair") } set { d.set(newValue, forKey: "ShowCrosshair") } }
+    var freezeScreen: Bool { get { bool("FreezeScreen") } set { d.set(newValue, forKey: "FreezeScreen") } }
+    var dimScreen: Bool { get { bool("DimScreen") } set { d.set(newValue, forKey: "DimScreen") } }
+    var retinaOutput: Bool { get { bool("RetinaOutput") } set { d.set(newValue, forKey: "RetinaOutput") } }
+    var windowCaptureStyle: WindowCaptureStyle {
+        get {
+            // Older builds stored a plain on/off shadow switch.
+            let persisted = d.persistentDomain(forName: Bundle.main.bundleIdentifier ?? "")?["WindowCaptureStyle"]
+            if persisted == nil, d.object(forKey: "WindowShadow") != nil {
+                return bool("WindowShadow") ? .shadow : .transparent
+            }
+            return WindowCaptureStyle(rawValue: d.string(forKey: "WindowCaptureStyle") ?? "") ?? .shadow
+        }
+        set { d.set(newValue.rawValue, forKey: "WindowCaptureStyle"); d.removeObject(forKey: "WindowShadow") }
+    }
+    var fullscreenAllDisplays: Bool { get { bool("FullscreenAllDisplays") } set { d.set(newValue, forKey: "FullscreenAllDisplays") } }
+    var playSound: Bool { get { bool("PlaySound") } set { d.set(newValue, forKey: "PlaySound") } }
+    var hideDesktopIcons: Bool { get { bool("HideDesktopIcons") } set { d.set(newValue, forKey: "HideDesktopIcons") } }
+    var hasCompletedOnboarding: Bool { get { bool("HasCompletedOnboarding") } set { d.set(newValue, forKey: "HasCompletedOnboarding") } }
+    var selfTimerSeconds: Int { get { max(1, d.integer(forKey: "SelfTimerSeconds")) } set { d.set(newValue, forKey: "SelfTimerSeconds") } }
+    var scrollAutoScroll: Bool { get { bool("ScrollAutoScroll") } set { d.set(newValue, forKey: "ScrollAutoScroll") } }
+    /// Gradient index behind window captures in the "background" style.
+    var windowBackgroundGradient: Int { get { d.integer(forKey: "WindowBackgroundGradient") } set { d.set(newValue, forKey: "WindowBackgroundGradient") } }
 
     func shortcut(for command: CaptureCommand) -> Shortcut? {
         let key = "Shortcut.\(command.rawValue)"

@@ -521,7 +521,7 @@ final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = c.fileName
         panel.directoryURL = Settings.shared.saveFolder
-        panel.allowedContentTypes = [Settings.shared.imageFormat == .png ? .png : .jpeg]
+        panel.allowedContentTypes = [Capture.utType(Settings.shared.imageFormat)]
         panel.beginSheetModal(for: window!) { [weak self] resp in
             guard resp == .OK, let url = panel.url, let data = c.encoded() else { return }
             do {

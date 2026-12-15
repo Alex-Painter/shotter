@@ -8,7 +8,12 @@ public enum CaptureCommand: String, CaseIterable, Codable {
     case captureFullscreen = "capture-fullscreen"
     case capturePrevious = "capture-previous"
     case captureText = "capture-text"
+    case scrollingCapture = "capture-scrolling"
+    case allInOne = "all-in-one"
     case selfTimer = "self-timer"
+    case annotateClipboard = "open-clipboard"
+    case toggleDesktopIcons = "toggle-desktop-icons"
+    case restoreRecent = "restore-recent"
     case openAnnotate = "open-annotate"
     case pinLast = "pin-last"
     case history = "history"
@@ -22,9 +27,14 @@ public enum CaptureCommand: String, CaseIterable, Codable {
         case .captureWindow: return "Capture Window"
         case .captureFullscreen: return "Capture Fullscreen"
         case .capturePrevious: return "Capture Previous Area"
-        case .captureText: return "Capture Text (OCR)"
-        case .selfTimer: return "Self-Timer (5 s, Fullscreen)"
-        case .openAnnotate: return "Open Image in Annotator…"
+        case .captureText: return "Capture Text"
+        case .scrollingCapture: return "Scrolling Capture"
+        case .allInOne: return "All-In-One"
+        case .selfTimer: return "Self-Timer"
+        case .annotateClipboard: return "Annotate Image from Clipboard"
+        case .toggleDesktopIcons: return "Toggle Desktop Icons"
+        case .restoreRecent: return "Restore Recently Closed"
+        case .openAnnotate: return "Open Image…"
         case .pinLast: return "Pin Last Capture"
         case .history: return "Capture History…"
         case .settings: return "Settings…"
@@ -34,7 +44,8 @@ public enum CaptureCommand: String, CaseIterable, Codable {
 
     /// Commands that get a global hotkey.
     public static let hotkeyable: [CaptureCommand] = [
-        .captureArea, .captureWindow, .captureFullscreen, .capturePrevious, .captureText, .selfTimer,
+        .allInOne, .captureArea, .captureWindow, .captureFullscreen, .capturePrevious, .scrollingCapture,
+        .captureText, .selfTimer, .pinLast, .annotateClipboard, .openAnnotate, .history, .toggleDesktopIcons, .restoreRecent,
     ]
 }
 

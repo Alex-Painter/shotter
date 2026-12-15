@@ -50,6 +50,31 @@ final class FileNamingTests: XCTestCase {
         XCTAssertEqual(n, "Shotter 2025-12-15 at 16.30.12.png")
     }
 
+    func testRetinaSuffix() {
+        let date = Date(timeIntervalSince1970: 1_765_816_212)
+        let utc = TimeZone(identifier: "UTC")!
+        XCTAssertEqual(FileNaming.fileName(date: date, format: .png, scale: 2, retinaSuffix: true, timeZone: utc),
+                       "Shotter 2025-12-15 at 16.30.12@2x.png")
+        XCTAssertEqual(FileNaming.fileName(date: date, format: .jpg, scale: 1, retinaSuffix: true, timeZone: utc),
+                       "Shotter 2025-12-15 at 16.30.12.jpg")
+    }
+
+    func testPatternTokens() {
+        let date = Date(timeIntervalSince1970: 1_765_816_212)
+        let utc = TimeZone(identifier: "UTC")!
+        XCTAssertEqual(FileNaming.expand(pattern: "%k %y%m%d-%H%M%S 100%%", date: date, kind: "Area", timeZone: utc),
+                       "Area 251215-163012 100%")
+        XCTAssertEqual(FileNaming.expand(pattern: "a/b:c", date: date, timeZone: utc), "a-b.c")
+        XCTAssertEqual(FileNaming.expand(pattern: "  ", date: date, timeZone: utc), "Screenshot")
+    }
+
+    func testUniqueKeepsRetinaSuffixLast() {
+        let folder = URL(fileURLWithPath: "/tmp/x")
+        let taken: Set<String> = ["/tmp/x/a@2x.png"]
+        XCTAssertEqual(FileNaming.uniqueURL(in: folder, name: "a@2x.png", exists: { taken.contains($0.path) }).lastPathComponent,
+                       "a (2)@2x.png")
+    }
+
     func testUniqueAddsSuffix() {
         let folder = URL(fileURLWithPath: "/tmp/x")
         var taken: Set<String> = ["/tmp/x/a.png", "/tmp/x/a (2).png"]
@@ -87,5 +112,57 @@ final class CounterTests: XCTestCase {
         XCTAssertEqual(CounterStyle.letters.label(index: 26), "AA")
         XCTAssertEqual(CounterStyle.roman.label(index: 3), "IV")
         XCTAssertEqual(CounterStyle.roman.label(index: 13), "XIV")
+    }
+}
+
+final class ScrollStitchTests: XCTestCase {
+    /// A long page of distinct rows; frames are windows into it under a
+    /// fixed header and footer, like a web page with a sticky nav bar.
+    private func page(_ count: Int) -> ScrollStitch.Rows {
+        var rng = SystemRandomNumberGenerator()
+        return (0..<count).map { _ in (0..<16).map { _ in Float(Int.random(in: 0...255, using: &rng)) } }
+    }
+
+    private func frame(_ page: ScrollStitch.Rows, scroll: Int, height: Int, header: Int, footer: Int) -> ScrollStitch.Rows {
+        let head = Array(repeating: [Float](repeating: 10, count: 16), count: header)
+        let foot = Array(repeating: [Float](repeating: 200, count: 16), count: footer)
+        return head + Array(page[scroll..<(scroll + height - header - footer)]) + foot
+    }
+
+    func testFindsOffsetPastStickyHeaderAndFooter() {
+        let p = page(600)
+        let a = frame(p, scroll: 0, height: 120, header: 6, footer: 4)
+        let b = frame(p, scroll: 37, height: 120, header: 6, footer: 4)
+        let m = ScrollStitch.match(previous: a, current: b)
+        XCTAssertEqual(m, ScrollStitch.Match(offset: 37, top: 6, bottom: 4))
+    }
+
+    func testNoScrollIsZero() {
+        let p = page(300)
+        let a = frame(p, scroll: 10, height: 100, header: 0, footer: 0)
+        XCTAssertEqual(ScrollStitch.match(previous: a, current: a)?.offset, 0)
+    }
+
+    func testUnrelatedContentDoesNotMatch() {
+        let a = frame(page(300), scroll: 0, height: 100, header: 0, footer: 0)
+        let b = frame(page(300), scroll: 0, height: 100, header: 0, footer: 0)
+        XCTAssertNil(ScrollStitch.match(previous: a, current: b))
+    }
+
+    func testPlanRebuildsThePage() {
+        let p = page(1000)
+        let h = 120, header = 6, footer = 4
+        let scrolls = [0, 30, 75, 75, 140, 210]
+        let frames = scrolls.map { frame(p, scroll: $0, height: h, header: header, footer: footer) }
+        var plan = ScrollStitch.Plan(firstFrameHeight: h)
+        for i in 1..<frames.count {
+            guard let m = ScrollStitch.match(previous: frames[i - 1], current: frames[i]) else { return XCTFail("no match at \(i)") }
+            plan.append(frame: i, match: m)
+        }
+        var out: ScrollStitch.Rows = []
+        for piece in plan.pieces { out += frames[piece.frame][piece.start..<piece.end] }
+        let expected = frame(p, scroll: 0, height: h + 210, header: header, footer: footer)
+        XCTAssertEqual(out.count, expected.count)
+        XCTAssertEqual(out, expected)
     }
 }

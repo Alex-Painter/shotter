@@ -1,11 +1,15 @@
 import AppKit
 import ShotterCore
 
-enum SelectionMode { case area, window, text }
+enum SelectionMode { case area, window, text, scrolling, allInOne }
+
+/// What to do with a selected area. Usually fixed by the mode; All-In-One
+/// lets the user pick after selecting.
+enum AreaIntent { case capture, text, scrolling }
 
 enum SelectionResult {
     /// A rect in the snapshot's points (top-left origin).
-    case area(DisplaySnapshot, CGRect)
+    case area(DisplaySnapshot, CGRect, AreaIntent)
     /// A window the user clicked; rect is the window frame in the snapshot's points.
     case window(DisplaySnapshot, WindowInfo, CGRect)
 }
@@ -22,34 +26,54 @@ final class SelectionOverlay {
 
     static var isActive: Bool { current != nil }
 
-    static func present(snapshots: [DisplaySnapshot], mode: SelectionMode) async -> SelectionResult? {
+    /// - frozen: show the snapshot (a still screen) rather than the live screen.
+    /// - initial: a global top-left rect to start with (All-In-One remembers the last one).
+    static func present(snapshots: [DisplaySnapshot], mode: SelectionMode, frozen: Bool = true,
+                        initial: (displayID: CGDirectDisplayID, rect: CGRect)? = nil) async -> SelectionResult? {
         guard current == nil else { return nil }
         let overlay = SelectionOverlay()
         current = overlay
         let result = await withCheckedContinuation { cont in
             overlay.continuation = cont
-            overlay.show(snapshots: snapshots, mode: mode)
+            overlay.show(snapshots: snapshots, mode: mode, frozen: frozen, initial: initial)
         }
         current = nil
         return result
     }
 
-    private func show(snapshots: [DisplaySnapshot], mode: SelectionMode) {
+    private func show(snapshots: [DisplaySnapshot], mode: SelectionMode, frozen: Bool,
+                      initial: (displayID: CGDirectDisplayID, rect: CGRect)?) {
         previousApp = NSWorkspace.shared.frontmostApplication
-        let allWindows = mode == .area || mode == .window || mode == .text ? ScreenCapturer.visibleWindows() : []
+        let allWindows = mode == .scrolling ? ScreenCapturer.visibleWindows() : ScreenCapturer.visibleWindows()
         let mouse = NSEvent.mouseLocation
         var keyWindow: OverlayWindow?
         for snap in snapshots {
-            let w = OverlayWindow(snapshot: snap, mode: mode, windows: allWindows) { [weak self] result in
+            var start: CGRect?
+            if let initial, initial.displayID == snap.displayID {
+                start = initial.rect.offsetBy(dx: -snap.globalFrame.minX, dy: -snap.globalFrame.minY)
+            }
+            let w = OverlayWindow(snapshot: snap, mode: mode, frozen: frozen, windows: allWindows, initial: start) { [weak self] result in
                 self?.finish(result)
             }
+            w.overlay = self
             windows.append(w)
-            if snap.screenFrame.contains(mouse) { keyWindow = w }
+            if start != nil || (keyWindow == nil && snap.screenFrame.contains(mouse)) { keyWindow = w }
         }
         NSApp.activate(ignoringOtherApps: true)
         for w in windows { w.orderFrontRegardless() }
         (keyWindow ?? windows.first)?.makeKey()
         NSCursor.crosshair.set()
+    }
+
+    /// Tab: move to the next display (the pointer goes to its center).
+    func cycleDisplay(from window: OverlayWindow) {
+        guard windows.count > 1, let i = windows.firstIndex(where: { $0 === window }) else { return }
+        let next = windows[(i + 1) % windows.count]
+        let g = next.snapshot.globalFrame
+        CGWarpMouseCursorPosition(CGPoint(x: g.midX, y: g.midY))
+        next.makeKey()
+        next.selectionView.pointerArrived()
+        window.selectionView.pointerLeft()
     }
 
     private func finish(_ result: SelectionResult?) {
@@ -65,12 +89,17 @@ final class SelectionOverlay {
 }
 
 final class OverlayWindow: NSWindow {
-    init(snapshot: DisplaySnapshot, mode: SelectionMode, windows: [WindowInfo],
+    let snapshot: DisplaySnapshot
+    private(set) var selectionView: SelectionView!
+    weak var overlay: SelectionOverlay?
+
+    init(snapshot: DisplaySnapshot, mode: SelectionMode, frozen: Bool, windows: [WindowInfo], initial: CGRect?,
          completion: @escaping (SelectionResult?) -> Void) {
+        self.snapshot = snapshot
         super.init(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
         level = .screenSaver
-        isOpaque = true
-        backgroundColor = .black
+        isOpaque = frozen
+        backgroundColor = frozen ? .black : .clear
         hasShadow = false
         isReleasedWhenClosed = false
         acceptsMouseMovedEvents = true
@@ -87,12 +116,15 @@ final class OverlayWindow: NSWindow {
         imageLayer.contents = snapshot.image
         imageLayer.contentsGravity = .resize
         imageLayer.magnificationFilter = .nearest
+        imageLayer.isHidden = !frozen
         container.layer?.addSublayer(imageLayer)
 
-        let view = SelectionView(frame: container.bounds, snapshot: snapshot, mode: mode, windows: windows, completion: completion)
+        let view = SelectionView(frame: container.bounds, snapshot: snapshot, mode: mode, windows: windows,
+                                 initial: initial, completion: completion)
         view.autoresizingMask = [.width, .height]
         container.addSubview(view)
         contentView = container
+        selectionView = view
         makeFirstResponder(view)
     }
 
@@ -107,6 +139,14 @@ final class SelectionView: NSView {
     /// Windows on this display in local (view) coordinates, front to back.
     private let windows: [(info: WindowInfo, rect: CGRect)]
 
+    private enum Drag {
+        case none
+        case drawing
+        case moving(last: CGPoint)
+        /// Handle index: 0 TL, 1 T, 2 TR, 3 R, 4 BR, 5 B, 6 BL, 7 L.
+        case resizing(handle: Int, start: CGRect)
+    }
+
     private var mouse: CGPoint?
     private var anchor: CGPoint?
     private var current: CGPoint?
@@ -115,16 +155,21 @@ final class SelectionView: NSView {
     private var spaceDown = false
     private var lastDragPoint: CGPoint?
     private var modifiers: NSEvent.ModifierFlags = []
+    private var drag: Drag = .none
     private var done = false
+    /// All-In-One: the selection stays on screen, adjustable, with a toolbar.
+    private let editable: Bool
+    private var toolbar: AllInOneToolbar?
 
-    private let dimColor = NSColor.black.withAlphaComponent(0.35)
+    private var dimColor: NSColor { NSColor.black.withAlphaComponent(0.35) }
     private let accent = NSColor(calibratedRed: 0.24, green: 0.56, blue: 1.0, alpha: 1)
 
-    init(frame: NSRect, snapshot: DisplaySnapshot, mode: SelectionMode, windows: [WindowInfo],
+    init(frame: NSRect, snapshot: DisplaySnapshot, mode: SelectionMode, windows: [WindowInfo], initial: CGRect?,
          completion: @escaping (SelectionResult?) -> Void) {
         self.snapshot = snapshot
         self.mode = mode
         self.completion = completion
+        editable = mode == .allInOne
         let g = snapshot.globalFrame
         self.windows = windows.compactMap { w in
             let local = w.frame.offsetBy(dx: -g.minX, dy: -g.minY)
@@ -132,6 +177,10 @@ final class SelectionView: NSView {
             return clipped.isEmpty ? nil : (w, clipped)
         }
         super.init(frame: frame)
+        if editable, let initial {
+            let r = initial.intersection(CGRect(origin: .zero, size: g.size))
+            if r.width >= 2, r.height >= 2 { selection = r }
+        }
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -139,6 +188,14 @@ final class SelectionView: NSView {
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    private var defaultIntent: AreaIntent {
+        switch mode {
+        case .text: return .text
+        case .scrolling: return .scrolling
+        default: return .capture
+        }
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -151,19 +208,48 @@ final class SelectionView: NSView {
         super.viewDidMoveToWindow()
         guard let window else { return }
         // Start with the crosshair where the mouse already is.
-        let p = window.mouseLocationOutsideOfEventStream
-        if bounds.contains(convert(p, from: nil)) {
-            mouse = convert(p, from: nil)
+        let p = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        if bounds.contains(p) {
+            mouse = p
             updateHover()
         }
+        if selection != nil { DispatchQueue.main.async { self.showToolbar() } }
     }
 
-    override func cursorUpdate(with event: NSEvent) { NSCursor.crosshair.set() }
+    override func cursorUpdate(with event: NSEvent) { updateCursor() }
+
+    private func updateCursor() {
+        guard let m = mouse else { NSCursor.crosshair.set(); return }
+        if editable, let sel = selection, case .none = drag {
+            if let h = handle(at: m, of: sel) {
+                (h == 1 || h == 5 ? NSCursor.resizeUpDown : h == 3 || h == 7 ? NSCursor.resizeLeftRight : NSCursor.crosshair).set()
+                return
+            }
+            if sel.contains(m) { NSCursor.openHand.set(); return }
+        }
+        if case .moving = drag { NSCursor.closedHand.set(); return }
+        NSCursor.crosshair.set()
+    }
+
+    /// Tab moved the pointer onto / off this display.
+    func pointerArrived() {
+        guard let window else { return }
+        mouse = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        updateHover()
+        window.makeFirstResponder(self)
+        needsDisplay = true
+    }
+
+    func pointerLeft() {
+        if anchor == nil { mouse = nil; hovered = nil }
+        needsDisplay = true
+    }
 
     // MARK: Mouse
 
     override func mouseEntered(with event: NSEvent) {
         window?.makeKey()
+        window?.makeFirstResponder(self)
         NSCursor.crosshair.set()
     }
 
@@ -174,13 +260,31 @@ final class SelectionView: NSView {
     override func mouseMoved(with event: NSEvent) {
         mouse = convert(event.locationInWindow, from: nil)
         updateHover()
+        updateCursor()
         needsDisplay = true
     }
 
     override func mouseDown(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
         mouse = p
+        window?.makeFirstResponder(self)
         if mode == .window { return }
+        if editable, let sel = selection {
+            if let h = handle(at: p, of: sel) {
+                drag = .resizing(handle: h, start: sel)
+                hideToolbar()
+                return
+            }
+            if sel.contains(p) {
+                if event.clickCount == 2 { finish(.area(snapshot, SelectionGeometry.integral(sel), .capture)); return }
+                drag = .moving(last: p)
+                hideToolbar()
+                NSCursor.closedHand.set()
+                return
+            }
+        }
+        hideToolbar()
+        drag = .drawing
         anchor = p
         current = p
         lastDragPoint = p
@@ -191,20 +295,31 @@ final class SelectionView: NSView {
     override func mouseDragged(with event: NSEvent) {
         let p = SelectionGeometry.clampPoint(convert(event.locationInWindow, from: nil), into: bounds)
         mouse = p
-        guard anchor != nil else { return }
-        if spaceDown, let sel = selection, let last = lastDragPoint {
-            // Space held: move the whole selection instead of resizing it.
-            let moved = SelectionGeometry.clampMove(sel.offsetBy(dx: p.x - last.x, dy: p.y - last.y), into: bounds)
-            let dx = moved.minX - sel.minX, dy = moved.minY - sel.minY
-            anchor!.x += dx; anchor!.y += dy
-            current!.x += dx; current!.y += dy
-            selection = moved
-        } else {
-            current = p
-            recomputeSelection()
+        switch drag {
+        case .none:
+            return
+        case .moving(let last):
+            guard let sel = selection else { return }
+            selection = SelectionGeometry.clampMove(sel.offsetBy(dx: p.x - last.x, dy: p.y - last.y), into: bounds)
+            drag = .moving(last: p)
+        case .resizing(let h, let start):
+            selection = SelectionView.resize(start, handle: h, to: p, square: event.modifierFlags.contains(.shift)).intersection(bounds)
+        case .drawing:
+            guard anchor != nil else { return }
+            if spaceDown, let sel = selection, let last = lastDragPoint {
+                // Space held: move the whole selection instead of resizing it.
+                let moved = SelectionGeometry.clampMove(sel.offsetBy(dx: p.x - last.x, dy: p.y - last.y), into: bounds)
+                let dx = moved.minX - sel.minX, dy = moved.minY - sel.minY
+                anchor!.x += dx; anchor!.y += dy
+                current!.x += dx; current!.y += dy
+                selection = moved
+            } else {
+                current = p
+                recomputeSelection()
+            }
+            lastDragPoint = p
+            hovered = nil
         }
-        lastDragPoint = p
-        hovered = nil
         needsDisplay = true
     }
 
@@ -213,15 +328,42 @@ final class SelectionView: NSView {
             if let hovered { finish(.window(snapshot, hovered.info, hovered.rect)) }
             return
         }
+        let wasDrag = drag
+        drag = .none
+        switch wasDrag {
+        case .moving, .resizing:
+            showToolbar()
+            updateCursor()
+            needsDisplay = true
+            return
+        case .none:
+            return
+        case .drawing:
+            break
+        }
         guard anchor != nil else { return }
         if let sel = selection, sel.width >= 2, sel.height >= 2 {
-            finish(.area(snapshot, SelectionGeometry.integral(sel)))
+            anchor = nil; current = nil
+            if editable {
+                selection = SelectionGeometry.integral(sel)
+                showToolbar()
+                needsDisplay = true
+            } else {
+                finish(.area(snapshot, SelectionGeometry.integral(sel), defaultIntent))
+            }
         } else {
             // A click without a drag captures the window under the cursor.
             anchor = nil; current = nil; selection = nil
             updateHover()
             if let hovered {
-                finish(mode == .text ? .area(snapshot, hovered.rect) : .window(snapshot, hovered.info, hovered.rect))
+                switch mode {
+                case .area: finish(.window(snapshot, hovered.info, hovered.rect))
+                case .allInOne:
+                    selection = SelectionGeometry.integral(hovered.rect)
+                    self.hovered = nil
+                    showToolbar()
+                default: finish(.area(snapshot, SelectionGeometry.integral(hovered.rect), defaultIntent))
+                }
             }
             needsDisplay = true
         }
@@ -234,16 +376,21 @@ final class SelectionView: NSView {
     override func keyDown(with event: NSEvent) {
         switch Int(event.keyCode) {
         case 53: // Esc
-            if anchor != nil { anchor = nil; current = nil; selection = nil; updateHover(); needsDisplay = true }
-            else { finish(nil) }
+            if anchor != nil || (editable && selection != nil) {
+                anchor = nil; current = nil; selection = nil; drag = .none
+                hideToolbar(); updateHover(); needsDisplay = true
+            } else { finish(nil) }
         case 36, 76: // Return / Enter
             if let sel = selection, sel.width >= 2, sel.height >= 2 {
-                finish(.area(snapshot, SelectionGeometry.integral(sel)))
+                finish(.area(snapshot, SelectionGeometry.integral(sel), defaultIntent))
             } else if let hovered {
-                finish(mode == .text ? .area(snapshot, hovered.rect) : .window(snapshot, hovered.info, hovered.rect))
+                finish(mode == .area || mode == .window ? .window(snapshot, hovered.info, hovered.rect)
+                                                        : .area(snapshot, SelectionGeometry.integral(hovered.rect), defaultIntent))
             } else if mode != .window {
-                finish(.area(snapshot, bounds)) // whole display
+                finish(.area(snapshot, bounds, defaultIntent)) // whole display
             }
+        case 48: // Tab: next display
+            (window as? OverlayWindow).map { w in w.overlay?.cycleDisplay(from: w) }
         case 49: // Space
             spaceDown = true
         case 123, 124, 125, 126: // arrows: nudge by 1 pt (Shift: 10 pt)
@@ -255,8 +402,24 @@ final class SelectionView: NSView {
             case 125: d.y = step
             default: d.y = -step
             }
-            nudge(by: d)
+            if editable, anchor == nil, let sel = selection {
+                // A finished All-In-One selection moves as a whole.
+                selection = SelectionGeometry.clampMove(sel.offsetBy(dx: d.x, dy: d.y), into: bounds)
+                showToolbar()
+                needsDisplay = true
+            } else {
+                nudge(by: d)
+            }
         default:
+            if let ch = event.charactersIgnoringModifiers?.lowercased(), editable, selection != nil, anchor == nil {
+                // All-In-One quick keys, as on the toolbar.
+                switch ch {
+                case "t": finishEditable(.text); return
+                case "s": finishEditable(.scrolling); return
+                case "c": finishEditable(.capture); return
+                default: break
+                }
+            }
             super.keyDown(with: event)
         }
     }
@@ -294,32 +457,112 @@ final class SelectionView: NSView {
     }
 
     private func updateHover() {
-        guard let m = mouse, anchor == nil else { hovered = nil; return }
+        guard let m = mouse, anchor == nil, !(editable && selection != nil) else { hovered = nil; return }
         hovered = windows.first { $0.rect.contains(m) }
     }
 
     private func finish(_ r: SelectionResult?) {
         guard !done else { return }
         done = true
+        hideToolbar()
         completion(r)
     }
+
+    fileprivate func finishEditable(_ intent: AreaIntent) {
+        guard let sel = selection, sel.width >= 2, sel.height >= 2 else { NSSound.beep(); return }
+        finish(.area(snapshot, SelectionGeometry.integral(sel), intent))
+    }
+
+    fileprivate func cancel() { finish(nil) }
+
+    // MARK: Editable selection (All-In-One)
+
+    private static func handlePoints(_ r: CGRect) -> [CGPoint] {
+        [CGPoint(x: r.minX, y: r.minY), CGPoint(x: r.midX, y: r.minY), CGPoint(x: r.maxX, y: r.minY), CGPoint(x: r.maxX, y: r.midY),
+         CGPoint(x: r.maxX, y: r.maxY), CGPoint(x: r.midX, y: r.maxY), CGPoint(x: r.minX, y: r.maxY), CGPoint(x: r.minX, y: r.midY)]
+    }
+
+    private func handle(at p: CGPoint, of r: CGRect) -> Int? {
+        SelectionView.handlePoints(r).firstIndex { hypot($0.x - p.x, $0.y - p.y) <= 7 }
+    }
+
+    /// Resize `r` by dragging handle `h` to `p`; the opposite side stays put.
+    static func resize(_ r: CGRect, handle h: Int, to p: CGPoint, square: Bool) -> CGRect {
+        var minX = r.minX, minY = r.minY, maxX = r.maxX, maxY = r.maxY
+        if [0, 6, 7].contains(h) { minX = p.x }
+        if [2, 3, 4].contains(h) { maxX = p.x }
+        if [0, 1, 2].contains(h) { minY = p.y }
+        if [4, 5, 6].contains(h) { maxY = p.y }
+        var out = CGRect(x: min(minX, maxX), y: min(minY, maxY), width: abs(maxX - minX), height: abs(maxY - minY))
+        if square, [0, 2, 4, 6].contains(h) {
+            let side = max(out.width, out.height)
+            // Keep the corner opposite the handle fixed.
+            let fixedX = [0, 6].contains(h) ? r.maxX : r.minX, fixedY = [0, 2].contains(h) ? r.maxY : r.minY
+            out = CGRect(x: p.x < fixedX ? fixedX - side : fixedX, y: p.y < fixedY ? fixedY - side : fixedY, width: side, height: side)
+        }
+        return out
+    }
+
+    fileprivate func setSize(width: CGFloat?, height: CGFloat?) {
+        guard var sel = selection else { return }
+        if let width { sel.size.width = max(2, min(width, bounds.width)) }
+        if let height { sel.size.height = max(2, min(height, bounds.height)) }
+        selection = SelectionGeometry.clampMove(sel, into: bounds)
+        showToolbar()
+        needsDisplay = true
+        window?.makeFirstResponder(self)
+    }
+
+    private func showToolbar() {
+        guard editable, let sel = selection else { return }
+        if toolbar == nil {
+            let t = AllInOneToolbar(owner: self)
+            addSubview(t)
+            toolbar = t
+        }
+        guard let t = toolbar else { return }
+        t.update(size: sel.size)
+        let size = t.fittingSize
+        var origin = CGPoint(x: sel.midX - size.width / 2, y: sel.maxY + 10)
+        if origin.y + size.height > bounds.maxY - 6 { origin.y = sel.minY - size.height - 10 }
+        if origin.y < bounds.minY + 6 { origin.y = sel.maxY - size.height - 10 }
+        origin.x = min(max(bounds.minX + 6, origin.x), bounds.maxX - size.width - 6)
+        t.frame = CGRect(origin: origin, size: size)
+        t.isHidden = false
+    }
+
+    private func hideToolbar() { toolbar?.isHidden = true }
 
     // MARK: Drawing
 
     override func draw(_ dirtyRect: NSRect) {
         let highlight: CGRect? = selection ?? hovered?.rect
 
-        // Dim everything except the selection or the hovered window.
-        let dim = NSBezierPath(rect: bounds)
-        if let h = highlight { dim.append(NSBezierPath(rect: h)); dim.windingRule = .evenOdd }
-        dimColor.setFill()
-        dim.fill()
+        // Dim everything except the selection or the hovered window. With
+        // "Dim screen" off, the screen only dims once something is picked.
+        if highlight != nil || Settings.shared.dimScreen {
+            let dim = NSBezierPath(rect: bounds)
+            if let h = highlight { dim.append(NSBezierPath(rect: h)); dim.windingRule = .evenOdd }
+            dimColor.setFill()
+            dim.fill()
+        }
 
         if let sel = selection {
             NSColor.white.setStroke()
             let border = NSBezierPath(rect: sel.insetBy(dx: -0.5, dy: -0.5))
             border.lineWidth = 1
             border.stroke()
+            if editable && anchor == nil {
+                for p in SelectionView.handlePoints(sel) {
+                    let r = CGRect(x: p.x - 4.5, y: p.y - 4.5, width: 9, height: 9)
+                    NSColor.white.setFill()
+                    NSBezierPath(ovalIn: r).fill()
+                    accent.setStroke()
+                    let ring = NSBezierPath(ovalIn: r)
+                    ring.lineWidth = 1.5
+                    ring.stroke()
+                }
+            }
             drawSizeLabel(for: sel)
         } else if let h = hovered?.rect {
             accent.withAlphaComponent(0.18).setFill()
@@ -331,6 +574,9 @@ final class SelectionView: NSView {
         }
 
         guard let m = mouse else { return }
+        // A finished All-In-One selection is being adjusted, not aimed.
+        if editable, anchor == nil, let sel = selection, sel.insetBy(dx: -8, dy: -8).contains(m) { return }
+        if case .moving = drag { return }
         if Settings.shared.showCrosshair && mode != .window {
             NSColor.white.withAlphaComponent(0.55).setStroke()
             let ch = NSBezierPath()
@@ -440,5 +686,92 @@ final class SelectionView: NSView {
                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
         ctx.draw(px, in: CGRect(x: 0, y: 0, width: 1, height: 1))
         return String(format: "#%02X%02X%02X", data[0], data[1], data[2])
+    }
+}
+
+/// The toolbar beside an All-In-One selection: pick what to do with it, or
+/// type an exact size.
+final class AllInOneToolbar: NSVisualEffectView, NSTextFieldDelegate {
+    private weak var owner: SelectionView?
+    private let widthField = NSTextField()
+    private let heightField = NSTextField()
+
+    init(owner: SelectionView) {
+        self.owner = owner
+        super.init(frame: .zero)
+        material = .hudWindow
+        blendingMode = .withinWindow
+        state = .active
+        appearance = NSAppearance(named: .vibrantDark)
+        wantsLayer = true
+        layer?.cornerRadius = 10
+
+        func button(_ title: String, _ symbol: String, _ key: String, _ action: Selector) -> NSButton {
+            let b = NSButton(title: title, image: NSImage(systemSymbolName: symbol, accessibilityDescription: title) ?? NSImage(),
+                             target: self, action: action)
+            b.bezelStyle = .texturedRounded
+            b.imagePosition = .imageLeading
+            b.toolTip = "\(title) (\(key))"
+            b.setAccessibilityIdentifier("allinone.\(title.lowercased())")
+            return b
+        }
+        let capture = button("Capture", "camera.viewfinder", "Return or C", #selector(captureTapped))
+        capture.keyEquivalent = "\r"
+        let scrolling = button("Scrolling", "arrow.up.and.down.text.horizontal", "S", #selector(scrollingTapped))
+        let text = button("Text", "text.viewfinder", "T", #selector(textTapped))
+        for f in [widthField, heightField] {
+            f.alignment = .center
+            f.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+            f.widthAnchor.constraint(equalToConstant: 52).isActive = true
+            f.delegate = self
+            f.target = self
+            f.action = #selector(sizeEdited(_:))
+            f.bezelStyle = .roundedBezel
+        }
+        widthField.toolTip = "Width (points)"
+        heightField.toolTip = "Height (points)"
+        let times = NSTextField(labelWithString: "×")
+        times.textColor = .secondaryLabelColor
+        let close = NSButton(image: NSImage(systemSymbolName: "xmark", accessibilityDescription: "Cancel")!, target: self, action: #selector(cancelTapped))
+        close.bezelStyle = .texturedRounded
+        close.toolTip = "Cancel (Esc)"
+
+        let stack = NSStackView(views: [capture, scrolling, text, divider(), widthField, times, heightField, divider(), close])
+        stack.spacing = 6
+        stack.edgeInsets = NSEdgeInsets(top: 6, left: 8, bottom: 6, right: 8)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor), stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            stack.topAnchor.constraint(equalTo: topAnchor), stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func divider() -> NSView {
+        let v = NSBox()
+        v.boxType = .separator
+        v.widthAnchor.constraint(equalToConstant: 1).isActive = true
+        v.heightAnchor.constraint(equalToConstant: 18).isActive = true
+        return v
+    }
+
+    func update(size: CGSize) {
+        if widthField.currentEditor() == nil { widthField.stringValue = "\(Int(size.width.rounded()))" }
+        if heightField.currentEditor() == nil { heightField.stringValue = "\(Int(size.height.rounded()))" }
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .arrow) }
+
+    @objc private func captureTapped() { owner?.finishEditable(.capture) }
+    @objc private func scrollingTapped() { owner?.finishEditable(.scrolling) }
+    @objc private func textTapped() { owner?.finishEditable(.text) }
+    @objc private func cancelTapped() { owner?.cancel() }
+
+    @objc private func sizeEdited(_ sender: NSTextField) {
+        let v = CGFloat(Double(sender.stringValue.trimmingCharacters(in: .whitespaces)) ?? 0)
+        guard v >= 2 else { NSSound.beep(); return }
+        owner?.setSize(width: sender === widthField ? v : nil, height: sender === heightField ? v : nil)
     }
 }

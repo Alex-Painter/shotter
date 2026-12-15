@@ -36,17 +36,26 @@ final class SettingsModel: ObservableObject {
     @Published var saveFolder: String { didSet { s.saveFolder = URL(fileURLWithPath: saveFolder) } }
     @Published var format: ImageFormat { didSet { s.imageFormat = format } }
     @Published var jpegQuality: Double { didSet { s.jpegQuality = jpegQuality } }
-    @Published var afterCapture: AfterCaptureAction { didSet { s.afterCapture = afterCapture } }
-    @Published var alsoCopy: Bool { didSet { s.alsoCopyToClipboard = alsoCopy } }
+    @Published var actions: Set<AfterCaptureAction> { didSet { s.afterCaptureActions = actions } }
+    @Published var fileNamePattern: String { didSet { s.fileNamePattern = fileNamePattern } }
+    @Published var retinaSuffix: Bool { didSet { s.retinaSuffix = retinaSuffix } }
     @Published var corner: OverlayCorner { didSet { s.overlayCorner = corner } }
+    @Published var overlaySize: OverlaySize { didSet { s.overlaySize = overlaySize } }
+    @Published var overlayDisplay: OverlayDisplay { didSet { s.overlayDisplay = overlayDisplay } }
     @Published var autoClose: Int { didSet { s.overlayAutoCloseSeconds = autoClose } }
+    @Published var autoCloseAction: OverlayCloseAction { didSet { s.overlayAutoCloseAction = autoCloseAction } }
     @Published var magnifier: Bool { didSet { s.showMagnifier = magnifier } }
     @Published var crosshair: Bool { didSet { s.showCrosshair = crosshair } }
+    @Published var freeze: Bool { didSet { s.freezeScreen = freeze } }
+    @Published var dim: Bool { didSet { s.dimScreen = dim } }
     @Published var retina: Bool { didSet { s.retinaOutput = retina } }
-    @Published var windowShadow: Bool { didSet { s.windowShadow = windowShadow } }
+    @Published var windowStyle: WindowCaptureStyle { didSet { s.windowCaptureStyle = windowStyle } }
+    @Published var windowBackground: Int { didSet { s.windowBackgroundGradient = windowBackground } }
+    @Published var allDisplays: Bool { didSet { s.fullscreenAllDisplays = allDisplays } }
+    @Published var autoScroll: Bool { didSet { s.scrollAutoScroll = autoScroll } }
     @Published var sound: Bool { didSet { s.playSound = sound } }
     @Published var hideIcons: Bool { didSet { s.hideDesktopIcons = hideIcons } }
-    @Published var timer: Int { didSet { UserDefaults.standard.set(timer, forKey: "SelfTimerSeconds") } }
+    @Published var timer: Int { didSet { s.selfTimerSeconds = timer } }
     @Published var historyEnabled: Bool { didSet { HistoryStore.shared.enabled = historyEnabled } }
     @Published var historyDays: Int { didSet { HistoryStore.shared.retentionDays = historyDays } }
     @Published var launchAtLogin: Bool {
@@ -61,20 +70,44 @@ final class SettingsModel: ObservableObject {
         saveFolder = s.saveFolder.path
         format = s.imageFormat
         jpegQuality = s.jpegQuality
-        afterCapture = s.afterCapture
-        alsoCopy = s.alsoCopyToClipboard
+        actions = s.afterCaptureActions
+        fileNamePattern = s.fileNamePattern
+        retinaSuffix = s.retinaSuffix
         corner = s.overlayCorner
+        overlaySize = s.overlaySize
+        overlayDisplay = s.overlayDisplay
         autoClose = s.overlayAutoCloseSeconds
+        autoCloseAction = s.overlayAutoCloseAction
         magnifier = s.showMagnifier
         crosshair = s.showCrosshair
+        freeze = s.freezeScreen
+        dim = s.dimScreen
         retina = s.retinaOutput
-        windowShadow = s.windowShadow
+        windowStyle = s.windowCaptureStyle
+        windowBackground = s.windowBackgroundGradient
+        allDisplays = s.fullscreenAllDisplays
+        autoScroll = s.scrollAutoScroll
         sound = s.playSound
         hideIcons = s.hideDesktopIcons
-        timer = UserDefaults.standard.integer(forKey: "SelfTimerSeconds")
+        timer = s.selfTimerSeconds
         historyEnabled = HistoryStore.shared.enabled
         historyDays = HistoryStore.shared.retentionDays
         launchAtLogin = SMAppService.mainApp.status == .enabled
+    }
+
+    /// A checkbox per action. At least one stays on, so a capture always goes somewhere.
+    func binding(for action: AfterCaptureAction) -> Binding<Bool> {
+        Binding(get: { self.actions.contains(action) }, set: { on in
+            var a = self.actions
+            if on { a.insert(action) } else { a.remove(action) }
+            if a.isEmpty { NSSound.beep(); return }
+            self.actions = a
+        })
+    }
+
+    var fileNamePreview: String {
+        FileNaming.fileName(pattern: fileNamePattern, date: Date(), format: format, kind: CaptureKind.area.title,
+                            scale: retina ? Int(NSScreen.main?.backingScaleFactor ?? 2) : 1, retinaSuffix: retinaSuffix)
     }
 
     func chooseFolder() {
@@ -91,12 +124,14 @@ struct SettingsView: View {
     var body: some View {
         TabView {
             GeneralSettings().tabItem { Label("General", systemImage: "gearshape") }
-            CaptureSettings().tabItem { Label("Capture", systemImage: "camera.viewfinder") }
+            CaptureSettings().tabItem { Label("Screenshots", systemImage: "camera.viewfinder") }
+            QuickAccessSettings().tabItem { Label("Quick Access", systemImage: "rectangle.on.rectangle") }
             ShortcutSettings().tabItem { Label("Shortcuts", systemImage: "command") }
             HistorySettings().tabItem { Label("History", systemImage: "clock") }
+            AdvancedSettings().tabItem { Label("Advanced", systemImage: "slider.horizontal.3") }
         }
         .padding(20)
-        .frame(width: 620, height: 500)
+        .frame(width: 640, height: 560)
     }
 }
 
@@ -106,36 +141,26 @@ struct GeneralSettings: View {
         Form {
             Section {
                 Toggle("Launch Shotter at login", isOn: $m.launchAtLogin)
-                Toggle("Play a sound when capturing", isOn: $m.sound)
+                Toggle("Play sounds", isOn: $m.sound)
             }
             Section("After capture") {
-                Picker("Action", selection: $m.afterCapture) {
-                    ForEach(AfterCaptureAction.allCases, id: \.self) { Text($0.title).tag($0) }
-                }
-                Toggle("Also copy every capture to the clipboard", isOn: $m.alsoCopy)
-            }
-            Section("Quick Access Overlay") {
-                Picker("Position", selection: $m.corner) {
-                    ForEach(OverlayCorner.allCases, id: \.self) { Text($0.title).tag($0) }
-                }
-                Picker("Close automatically", selection: $m.autoClose) {
-                    Text("Never").tag(0)
-                    ForEach([5, 10, 20, 30, 60], id: \.self) { Text("After \($0) seconds").tag($0) }
+                ForEach(AfterCaptureAction.allCases, id: \.self) { a in
+                    Toggle(a.title, isOn: m.binding(for: a))
+                        .accessibilityIdentifier("after.\(a.rawValue)")
                 }
             }
-            Section("Saving") {
+            Section("Export") {
                 HStack {
                     Text("Save to")
                     Spacer()
                     Text((m.saveFolder as NSString).abbreviatingWithTildeInPath).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                     Button("Choose…") { m.chooseFolder() }
                 }
-                Picker("Format", selection: $m.format) {
-                    Text("PNG").tag(ImageFormat.png)
-                    Text("JPEG").tag(ImageFormat.jpg)
+                Picker("File format", selection: $m.format) {
+                    ForEach(ImageFormat.allCases.filter(Capture.canEncode), id: \.self) { Text($0.title).tag($0) }
                 }
-                if m.format == .jpg {
-                    Slider(value: $m.jpegQuality, in: 0.5...1) { Text("JPEG quality") }
+                if m.format.isLossy {
+                    Slider(value: $m.jpegQuality, in: 0.5...1) { Text("Quality") }
                 }
                 Toggle("Save at Retina resolution (2x)", isOn: $m.retina)
             }
@@ -149,11 +174,30 @@ struct CaptureSettings: View {
     var body: some View {
         Form {
             Section("Area selection") {
+                Toggle("Freeze screen while selecting", isOn: $m.freeze)
+                Toggle("Dim screen while selecting", isOn: $m.dim)
                 Toggle("Show magnifier", isOn: $m.magnifier)
                 Toggle("Show crosshair", isOn: $m.crosshair)
             }
             Section("Window capture") {
-                Toggle("Include window shadow", isOn: $m.windowShadow)
+                Picker("Style", selection: $m.windowStyle) {
+                    ForEach(WindowCaptureStyle.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                if m.windowStyle == .background {
+                    Picker("Background", selection: $m.windowBackground) {
+                        ForEach(BackgroundSettings.gradients.indices, id: \.self) { Text(BackgroundSettings.gradients[$0].0).tag($0) }
+                    }
+                }
+            }
+            Section("Fullscreen") {
+                Toggle("Capture all displays (one file each)", isOn: $m.allDisplays)
+            }
+            Section("Scrolling capture") {
+                Toggle("Scroll automatically", isOn: $m.autoScroll)
+                if !AXIsProcessTrusted() {
+                    Text("Auto-scroll needs Accessibility access for Shotter in System Settings → Privacy & Security → Accessibility. Without it you scroll by hand.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
             }
             Section("Other") {
                 Toggle("Hide desktop icons while capturing", isOn: $m.hideIcons)
@@ -162,8 +206,61 @@ struct CaptureSettings: View {
                 }
             }
             Section {
-                Text("While selecting an area: hold Space to move the selection, Shift for a square, Option to draw from the center, arrow keys to nudge by a point (Shift: 10), Return to capture the window under the cursor or the whole screen, Esc to cancel.")
+                Text("While selecting: drag for an area, click a window to capture it, Space to toggle area and window, Shift for a square, Option to draw from the center, arrow keys to nudge (Shift: 10), Tab to switch displays, Return to capture the hovered window, Esc to cancel.")
                     .font(.callout).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+struct QuickAccessSettings: View {
+    @StateObject private var m = SettingsModel()
+    var body: some View {
+        Form {
+            Section("Overlay") {
+                Picker("Position", selection: $m.corner) {
+                    ForEach(OverlayCorner.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                Picker("Size", selection: $m.overlaySize) {
+                    ForEach(OverlaySize.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                Picker("Show on", selection: $m.overlayDisplay) {
+                    ForEach(OverlayDisplay.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+            }
+            Section("Auto-close") {
+                Picker("Close automatically", selection: $m.autoClose) {
+                    Text("Never").tag(0)
+                    ForEach([5, 10, 20, 30, 60], id: \.self) { Text("After \($0) seconds").tag($0) }
+                }
+                if m.autoClose > 0 {
+                    Picker("When closing", selection: $m.autoCloseAction) {
+                        ForEach(OverlayCloseAction.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                }
+            }
+            Section {
+                Text("Hover a thumbnail for Copy, Save, Annotate, Pin and more. Drag it into any app. Swipe it away to dismiss; Restore Recently Closed brings it back.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+struct AdvancedSettings: View {
+    @StateObject private var m = SettingsModel()
+    var body: some View {
+        Form {
+            Section("File name") {
+                TextField("Pattern", text: $m.fileNamePattern)
+                    .font(.system(.body, design: .monospaced))
+                Toggle("Add @2x to Retina captures", isOn: $m.retinaSuffix)
+                LabeledContent("Example", value: m.fileNamePreview)
+                Text("%Y year, %m month, %d day, %H hour, %M minute, %S second, %B month name, %A weekday, %k capture type, %n counter.")
+                    .font(.callout).foregroundStyle(.secondary)
+                Button("Reset Pattern") { m.fileNamePattern = FileNaming.defaultPattern }
             }
         }
         .formStyle(.grouped)

@@ -2,7 +2,7 @@ import AppKit
 import ShotterCore
 
 /// Runs every capture command and hands the result to the user's chosen
-/// after-capture action.
+/// after-capture actions.
 @MainActor
 final class CaptureCoordinator {
     static let shared = CaptureCoordinator()
@@ -17,8 +17,10 @@ final class CaptureCoordinator {
         case .captureFullscreen: Task { await captureFullscreen() }
         case .capturePrevious: Task { await capturePrevious() }
         case .captureText: Task { await captureArea(mode: .text) }
+        case .scrollingCapture: Task { await captureArea(mode: .scrolling) }
+        case .allInOne: Task { await captureArea(mode: .allInOne) }
         case .selfTimer:
-            let secs = Int(parameters["seconds"] ?? "") ?? UserDefaults.standard.object(forKey: "SelfTimerSeconds") as? Int ?? 5
+            let secs = Int(parameters["seconds"] ?? "") ?? Settings.shared.selfTimerSeconds
             Task { await selfTimer(seconds: secs) }
         case .openAnnotate:
             if let path = parameters["path"], let c = Capture.load(from: URL(fileURLWithPath: (path as NSString).expandingTildeInPath)) {
@@ -28,12 +30,18 @@ final class CaptureCoordinator {
             } else {
                 openImageForAnnotation()
             }
+        case .annotateClipboard:
+            annotateClipboard()
         case .pinLast:
             if let c = QuickAccessController.shared.newest ?? lastCapture { PinWindow.pin(c) } else { NSSound.beep() }
         case .history:
             HistoryWindowController.show()
         case .settings:
             SettingsWindowController.show()
+        case .toggleDesktopIcons:
+            DesktopIconHider.shared.toggle()
+        case .restoreRecent:
+            QuickAccessController.shared.restoreRecentlyClosed()
         case .status:
             StatusReport.write(to: parameters["path"])
         }
@@ -51,28 +59,39 @@ final class CaptureCoordinator {
     // MARK: Captures
 
     func captureArea(mode: SelectionMode) async {
-        guard !busy, !SelectionOverlay.isActive, ensurePermission() else { return }
+        guard !busy, !SelectionOverlay.isActive, !ScrollingCaptureController.isActive, ensurePermission() else { return }
         busy = true
         defer { busy = false }
+        let frozen = Settings.shared.freezeScreen
         let snaps: [DisplaySnapshot]
         do { snaps = try await snapshotWithIconsHidden() } catch { report(error); return }
-        guard let result = await SelectionOverlay.present(snapshots: snaps, mode: mode) else { return }
+        let initial = mode == .allInOne ? Settings.shared.previousArea : nil
+        guard let result = await SelectionOverlay.present(snapshots: snaps, mode: mode, frozen: frozen, initial: initial) else { return }
 
         switch result {
-        case .area(let snap, let rect):
-            Settings.shared.previousArea = (snap.displayID, rect.offsetBy(dx: snap.globalFrame.minX, dy: snap.globalFrame.minY))
-            guard let image = crop(snap, rect) else { return }
-            if mode == .text {
+        case .area(let snap, let rect, let intent):
+            let global = rect.offsetBy(dx: snap.globalFrame.minX, dy: snap.globalFrame.minY)
+            Settings.shared.previousArea = (snap.displayID, global)
+            if intent == .scrolling {
+                ScrollingCaptureController.start(displayID: snap.displayID, globalRect: global, scale: snap.scale)
+                return
+            }
+            // Without a frozen screen, capture what's there now that the overlay is gone.
+            let source = frozen ? snap : ((try? await liveSnapshot(of: snap)) ?? snap)
+            guard let image = crop(source, rect) else { return }
+            if intent == .text {
                 TextRecognizer.recognizeAndCopy(image)
                 return
             }
-            deliver(Capture(image: outputScaled(image, scale: snap.scale), scale: outputScale(snap.scale), kind: .area))
+            deliver(Capture(image: outputScaled(image, scale: source.scale), scale: outputScale(source.scale), kind: .area))
         case .window(let snap, let info, let rect):
             do {
-                let (img, scale) = try await ScreenCapturer.captureWindow(id: info.windowID, shadow: Settings.shared.windowShadow)
+                let style = Settings.shared.windowCaptureStyle
+                var (img, scale) = try await ScreenCapturer.captureWindow(id: info.windowID, shadow: style == .shadow)
+                if style == .background, let framed = WindowBackground.apply(to: img, scale: scale) { img = framed }
                 deliver(Capture(image: outputScaled(img, scale: scale), scale: outputScale(scale), kind: .window))
             } catch {
-                // Fall back to the frozen pixels under the window.
+                // Fall back to the pixels under the window.
                 guard let image = crop(snap, rect) else { report(error); return }
                 deliver(Capture(image: outputScaled(image, scale: snap.scale), scale: outputScale(snap.scale), kind: .window))
             }
@@ -85,9 +104,9 @@ final class CaptureCoordinator {
         busy = true
         defer { busy = false }
         guard let snaps = try? await ScreenCapturer.snapshotAllDisplays(),
-              let result = await SelectionOverlay.present(snapshots: snaps, mode: .area) else { return nil }
+              let result = await SelectionOverlay.present(snapshots: snaps, mode: .area, frozen: true, initial: nil) else { return nil }
         switch result {
-        case .area(let snap, let rect), .window(let snap, _, let rect):
+        case .area(let snap, let rect, _), .window(let snap, _, let rect):
             guard let img = crop(snap, rect) else { return nil }
             return Capture(image: img, scale: snap.scale, kind: .area)
         }
@@ -100,8 +119,16 @@ final class CaptureCoordinator {
         do {
             let snaps = try await snapshotWithIconsHidden()
             let mouse = NSEvent.mouseLocation
-            guard let snap = snaps.first(where: { $0.screenFrame.contains(mouse) }) ?? snaps.first else { return }
-            deliver(Capture(image: outputScaled(snap.image, scale: snap.scale), scale: outputScale(snap.scale), kind: .fullscreen))
+            let chosen: [DisplaySnapshot]
+            if Settings.shared.fullscreenAllDisplays {
+                // Left to right, like the displays are arranged.
+                chosen = snaps.sorted { $0.globalFrame.minX < $1.globalFrame.minX }
+            } else {
+                chosen = [snaps.first(where: { $0.screenFrame.contains(mouse) }) ?? snaps.first].compactMap { $0 }
+            }
+            for snap in chosen {
+                deliver(Capture(image: outputScaled(snap.image, scale: snap.scale), scale: outputScale(snap.scale), kind: .fullscreen))
+            }
         } catch { report(error) }
     }
 
@@ -126,7 +153,7 @@ final class CaptureCoordinator {
     }
 
     func selfTimer(seconds: Int) async {
-        guard ensurePermission() else { return }
+        guard !busy, ensurePermission() else { return }
         await Countdown.run(seconds: seconds)
         // The screen freezes now, with whatever menus or hover states you opened.
         await captureArea(mode: .area)
@@ -136,19 +163,52 @@ final class CaptureCoordinator {
         NSApp.activate(ignoringOtherApps: true)
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.image]
-        panel.allowsMultipleSelection = false
-        guard panel.runModal() == .OK, let url = panel.url, let c = Capture.load(from: url) else { return }
-        AnnotateWindowController.open(c)
+        panel.allowsMultipleSelection = true
+        guard panel.runModal() == .OK else { return }
+        for url in panel.urls {
+            if let c = Capture.load(from: url) { AnnotateWindowController.open(c) }
+            else { Toast.show("Couldn't open image", detail: url.lastPathComponent) }
+        }
+    }
+
+    func annotateClipboard() {
+        let pb = NSPasteboard.general
+        if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingContentsConformToTypes: ["public.image"]]) as? [URL],
+           let url = urls.first, let c = Capture.load(from: url) {
+            c.savedURL = nil
+            AnnotateWindowController.open(c)
+        } else if let img = NSImage(pasteboard: pb), let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            let scale = max(1, (CGFloat(cg.width) / max(1, img.size.width)).rounded())
+            AnnotateWindowController.open(Capture(image: cg, scale: scale, kind: .opened))
+        } else {
+            Toast.show("No image on the clipboard")
+        }
     }
 
     // MARK: Helpers
 
     private func snapshotWithIconsHidden() async throws -> [DisplaySnapshot] {
+        // Icons already hidden from the menu bar: keep the cover in the capture.
+        if DesktopIconHider.shared.isShowing {
+            return try await ScreenCapturer.snapshotAllDisplays(includingOwnWindows: DesktopIconHider.shared.windowIDs)
+        }
         guard Settings.shared.hideDesktopIcons else { return try await ScreenCapturer.snapshotAllDisplays() }
         let ids = DesktopIconHider.shared.show()
         defer { DesktopIconHider.shared.hide() }
         try await Task.sleep(nanoseconds: 120_000_000) // let the cover draw
         return try await ScreenCapturer.snapshotAllDisplays(includingOwnWindows: ids)
+    }
+
+    /// A fresh capture of one display (for captures without a frozen screen).
+    private func liveSnapshot(of snap: DisplaySnapshot) async throws -> DisplaySnapshot? {
+        // Let the overlay windows leave the screen first.
+        try await Task.sleep(nanoseconds: 80_000_000)
+        let pinned = DesktopIconHider.shared.isShowing
+        let ids = pinned ? DesktopIconHider.shared.windowIDs
+            : (Settings.shared.hideDesktopIcons ? DesktopIconHider.shared.show() : [])
+        defer { if !pinned && !ids.isEmpty { DesktopIconHider.shared.hide() } }
+        if !pinned && !ids.isEmpty { try await Task.sleep(nanoseconds: 120_000_000) }
+        return try await ScreenCapturer.snapshotAllDisplays(includingOwnWindows: ids).first { $0.displayID == snap.displayID }
     }
 
     private func crop(_ snap: DisplaySnapshot, _ rect: CGRect) -> CGImage? {
@@ -169,22 +229,30 @@ final class CaptureCoordinator {
         NSLog("shotter: capture failed: \(error)")
     }
 
+    /// Run the after-capture actions. They combine, as in CleanShot: for
+    /// example save and also show the overlay, or copy and also pin.
     func deliver(_ capture: Capture) {
         lastCapture = capture
         if Settings.shared.playSound { Shutter.play() }
-        if Settings.shared.alsoCopyToClipboard { capture.copyToClipboard() }
-        switch Settings.shared.afterCapture {
-        case .showOverlay:
-            QuickAccessController.shared.show(capture)
-        case .copy:
+        let actions = Settings.shared.afterCaptureActions
+        var notes: [String] = []
+        if actions.contains(.save) {
+            if capture.saveToFolder() != nil { notes.append("Saved") } else { notes.append("Couldn't save") }
+        }
+        if actions.contains(.copy) {
             capture.copyToClipboard()
-            Toast.show("Copied to clipboard")
-        case .save:
-            if let url = capture.saveToFolder() { Toast.show("Saved", detail: url.lastPathComponent) }
-        case .annotate:
-            AnnotateWindowController.open(capture)
-        case .pin:
-            PinWindow.pin(capture)
+            notes.append("Copied")
+        }
+        if actions.contains(.showOverlay) { QuickAccessController.shared.show(capture) }
+        if actions.contains(.annotate) { AnnotateWindowController.open(capture) }
+        if actions.contains(.pin) { PinWindow.pin(capture) }
+        // Say what happened when nothing visible does.
+        if actions.isDisjoint(with: [.showOverlay, .annotate, .pin]) {
+            if actions.contains(.save), let url = capture.savedURL {
+                Toast.show(notes.joined(separator: " and "), detail: url.lastPathComponent)
+            } else if !notes.isEmpty {
+                Toast.show(notes == ["Copied"] ? "Copied to clipboard" : notes.joined(separator: " and "))
+            }
         }
         HistoryStore.shared.record(capture)
     }
@@ -264,12 +332,24 @@ final class DesktopIconHider {
             w.orderFrontRegardless()
             windows.append(w)
         }
-        return windows.map { CGWindowID($0.windowNumber) }
+        return windowIDs
     }
+
+    var windowIDs: [CGWindowID] { windows.map { CGWindowID($0.windowNumber) } }
 
     func hide() {
         windows.forEach { $0.orderOut(nil) }
         windows = []
+    }
+
+    /// Hidden on request (menu bar → Hide Desktop Icons), not just during a capture.
+    private(set) var pinnedHidden = false
+    var isShowing: Bool { !windows.isEmpty }
+
+    func toggle() {
+        pinnedHidden.toggle()
+        if pinnedHidden { _ = show() } else { hide() }
+        Toast.show(pinnedHidden ? "Desktop icons hidden" : "Desktop icons shown")
     }
 }
 

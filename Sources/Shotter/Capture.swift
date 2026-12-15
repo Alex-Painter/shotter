@@ -3,7 +3,20 @@ import ImageIO
 import UniformTypeIdentifiers
 import ShotterCore
 
-enum CaptureKind: String { case area, window, fullscreen, previous, annotated, opened }
+enum CaptureKind: String {
+    case area, window, fullscreen, previous, scrolling, annotated, opened
+    var title: String {
+        switch self {
+        case .area: return "Area"
+        case .window: return "Window"
+        case .fullscreen: return "Fullscreen"
+        case .previous: return "Area"
+        case .scrolling: return "Scrolling"
+        case .annotated: return "Annotated"
+        case .opened: return "Image"
+        }
+    }
+}
 
 /// One screenshot as it moves through the app: overlay, editor, pin, file.
 final class Capture {
@@ -32,7 +45,13 @@ final class Capture {
         return img
     }
 
-    var fileName: String { FileNaming.fileName(date: date, format: Settings.shared.imageFormat) }
+    var fileName: String { fileName(format: Settings.shared.imageFormat) }
+
+    func fileName(format: ImageFormat) -> String {
+        let s = Settings.shared
+        return FileNaming.fileName(pattern: s.fileNamePattern, date: date, format: format, kind: kind.title,
+                                   scale: Int(scale.rounded()), retinaSuffix: s.retinaSuffix)
+    }
 
     /// Encoded bytes in the user's format, with DPI set so Retina images
     /// open at the right size in Preview and other apps.
@@ -40,16 +59,34 @@ final class Capture {
         Capture.encode(image, scale: scale, format: format)
     }
 
+    static func utType(_ format: ImageFormat) -> UTType {
+        switch format {
+        case .png: return .png
+        case .jpg: return .jpeg
+        case .heic: return .heic
+        case .tiff: return .tiff
+        }
+    }
+
+    /// Whether ImageIO on this Mac can write the format.
+    static func canEncode(_ format: ImageFormat) -> Bool {
+        let types = CGImageDestinationCopyTypeIdentifiers() as? [String] ?? []
+        return types.contains(utType(format).identifier)
+    }
+
     static func encode(_ image: CGImage, scale: CGFloat, format: ImageFormat) -> Data? {
         let data = NSMutableData()
-        let type = (format == .png ? UTType.png : UTType.jpeg).identifier as CFString
+        let type = utType(format).identifier as CFString
         guard let dest = CGImageDestinationCreateWithData(data, type, 1, nil) else { return nil }
         var props: [CFString: Any] = [
             kCGImagePropertyDPIWidth: 72 * scale,
             kCGImagePropertyDPIHeight: 72 * scale,
         ]
-        if format == .jpg { props[kCGImageDestinationLossyCompressionQuality] = Settings.shared.jpegQuality }
-        CGImageDestinationAddImage(dest, image, props as CFDictionary)
+        if format.isLossy { props[kCGImageDestinationLossyCompressionQuality] = Settings.shared.jpegQuality }
+        // JPEG has no alpha: flatten transparent window corners onto white
+        // instead of letting them turn black.
+        let img = format == .jpg ? (image.flattened(on: .white) ?? image) : image
+        CGImageDestinationAddImage(dest, img, props as CFDictionary)
         guard CGImageDestinationFinalize(dest) else { return nil }
         return data as Data
     }
@@ -101,7 +138,7 @@ final class Capture {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = fileName
         panel.directoryURL = Settings.shared.saveFolder
-        panel.allowedContentTypes = [Settings.shared.imageFormat == .png ? .png : .jpeg]
+        panel.allowedContentTypes = [Capture.utType(Settings.shared.imageFormat)]
         let handler: (NSApplication.ModalResponse) -> Void = { resp in
             guard resp == .OK, let url = panel.url, let data = self.encoded() else { return }
             if (try? data.write(to: url)) != nil { self.savedURL = url }
@@ -118,5 +155,24 @@ final class Capture {
         let c = Capture(image: img, scale: CGFloat(max(1, (dpi / 72).rounded())), kind: .opened)
         c.savedURL = url
         return c
+    }
+}
+
+extension CGImage {
+    var hasAlpha: Bool {
+        switch alphaInfo { case .none, .noneSkipFirst, .noneSkipLast: return false; default: return true }
+    }
+
+    /// The image drawn over a solid color (for formats without alpha).
+    func flattened(on color: NSColor) -> CGImage? {
+        guard hasAlpha,
+              let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        else { return nil }
+        ctx.setFillColor(color.cgColor)
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        ctx.draw(self, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return ctx.makeImage()
     }
 }

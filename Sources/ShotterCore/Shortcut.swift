@@ -58,5 +58,6 @@ public struct Shortcut: Codable, Equatable, Hashable {
         .capturePrevious: Shortcut(keyCode: Key.k6, modifiers: cmd | shift),
         .selfTimer: Shortcut(keyCode: Key.k8, modifiers: cmd | shift),
         .captureText: Shortcut(keyCode: Key.k2, modifiers: cmd | shift),
+        .scrollingCapture: Shortcut(keyCode: Key.k7, modifiers: cmd | shift),
     ]
 }

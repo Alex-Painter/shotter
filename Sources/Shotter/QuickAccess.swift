@@ -12,7 +12,11 @@ final class QuickAccessController {
     private let margin: CGFloat = 20
     private let maxVisible = 6
 
+    /// The display the stack lives on, picked when the first thumbnail appears.
+    private var anchorScreen: NSScreen?
+
     func show(_ capture: Capture) {
+        if panels.isEmpty { anchorScreen = nil }
         let panel = QuickAccessPanel(capture: capture, controller: self)
         panels.append(panel)
         // Oldest beyond the limit go away quietly.
@@ -21,8 +25,16 @@ final class QuickAccessController {
     }
 
     var screen: NSScreen {
-        let mouse = NSEvent.mouseLocation
-        return NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main ?? NSScreen.screens[0]
+        if let s = anchorScreen, NSScreen.screens.contains(s) { return s }
+        let s: NSScreen
+        switch Settings.shared.overlayDisplay {
+        case .main: s = NSScreen.screens.first ?? NSScreen.main!
+        case .withCursor:
+            let mouse = NSEvent.mouseLocation
+            s = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main ?? NSScreen.screens[0]
+        }
+        anchorScreen = s
+        return s
     }
 
     /// Stack panels upward from the corner (or downward for top corners).
@@ -109,11 +121,12 @@ final class QuickAccessPanel: NSPanel {
     private var swipeX: CGFloat = 0
 
     static func size(for capture: Capture) -> NSSize {
-        let maxW: CGFloat = 240, maxH: CGFloat = 170, minW: CGFloat = 140
+        let k0 = Settings.shared.overlaySize.factor
+        let maxW: CGFloat = 240 * k0, maxH: CGFloat = 170 * k0, minW: CGFloat = 140 * k0
         let s = capture.pointSize
         guard s.width > 0, s.height > 0 else { return NSSize(width: maxW, height: maxH) }
         let k = min(maxW / s.width, maxH / s.height)
-        let w = max(minW, (s.width * k).rounded()), h = max(70, (s.height * k).rounded())
+        let w = max(minW, (s.width * k).rounded()), h = max(70 * k0, (s.height * k).rounded())
         return NSSize(width: min(w, maxW), height: min(h, maxH))
     }
 
@@ -223,7 +236,12 @@ final class QuickAccessPanel: NSPanel {
         autoCloseTimer?.invalidate()
         autoCloseTimer = Timer.scheduledTimer(withTimeInterval: TimeInterval(secs), repeats: false) { [weak self] _ in
             guard let self else { return }
-            MainActor.assumeIsolated { self.controller?.close(self) }
+            MainActor.assumeIsolated {
+                if Settings.shared.overlayAutoCloseAction == .save, self.capture.savedURL == nil {
+                    self.capture.saveToFolder()
+                }
+                self.controller?.close(self)
+            }
         }
     }
 
@@ -238,7 +256,10 @@ final class QuickAccessView: NSView, NSDraggingSource {
     private let hoverLayer = NSView()
     private var buttons: [NSView] = []
     private var mouseDownEvent: NSEvent?
-    var isNewest = false { didSet { needsDisplay = true } }
+    /// The newest of several thumbnails gets an accent outline, so it's
+    /// clear which one ⌘C and friends act on from the menu.
+    var isNewest = false { didSet { updateBorder() } }
+    private let infoLabel = NSTextField(labelWithString: "")
     private var hovering = false { didSet { updateHover() } }
 
     init(frame: NSRect, capture: Capture) {
@@ -266,6 +287,15 @@ final class QuickAccessView: NSView, NSDraggingSource {
         addSubview(hoverLayer)
 
         buildButtons()
+        infoLabel.stringValue = "\(capture.image.width) × \(capture.image.height)"
+        infoLabel.font = .monospacedDigitSystemFont(ofSize: 10, weight: .medium)
+        infoLabel.textColor = NSColor.white.withAlphaComponent(0.8)
+        infoLabel.translatesAutoresizingMaskIntoConstraints = false
+        hoverLayer.addSubview(infoLabel)
+        NSLayoutConstraint.activate([
+            infoLabel.centerXAnchor.constraint(equalTo: hoverLayer.centerXAnchor),
+            infoLabel.bottomAnchor.constraint(equalTo: hoverLayer.bottomAnchor, constant: -10),
+        ])
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
                                        owner: self, userInfo: nil))
     }
@@ -328,8 +358,11 @@ final class QuickAccessView: NSView, NSDraggingSource {
         panel?.startTimer()
     }
 
-    override func draw(_ dirtyRect: NSRect) {
-        super.draw(dirtyRect)
+    private func updateBorder() {
+        let several = (panel.map { _ in QuickAccessController.shared.panels.count } ?? 0) > 1
+        let accent = isNewest && several
+        layer?.borderWidth = accent ? 2 : 1
+        layer?.borderColor = (accent ? NSColor.controlAccentColor : NSColor.white.withAlphaComponent(0.25)).cgColor
     }
 
     override func rightMouseDown(with event: NSEvent) {

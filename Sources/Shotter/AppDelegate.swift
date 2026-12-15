@@ -66,7 +66,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             }
             if let s = Settings.shared.shortcut(for: cmd) {
-                i.title = cmd.title
                 let cocoa = cocoaModifiers(s.modifiers)
                 if let key = keyEquivalent(for: s.keyCode) {
                     i.keyEquivalent = key
@@ -76,13 +75,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             i.setAccessibilityIdentifier("shotter.menu.\(cmd.rawValue)")
             return i
         }
-        for c in [CaptureCommand.captureArea, .captureWindow, .captureFullscreen, .capturePrevious, .selfTimer] { menu.addItem(item(c)) }
+        // Ordered like CleanShot's menu: All-In-One first, then each mode.
+        menu.addItem(item(.allInOne))
+        menu.addItem(.separator())
+        for c in [CaptureCommand.captureArea, .capturePrevious, .captureFullscreen, .captureWindow, .selfTimer, .scrollingCapture] {
+            menu.addItem(item(c))
+        }
         menu.addItem(.separator())
         menu.addItem(item(.captureText))
         menu.addItem(.separator())
         menu.addItem(item(.openAnnotate))
-        menu.addItem(ClosureMenuItem(title: "Capture History…") { HistoryWindowController.show() })
-        let restore = ClosureMenuItem(title: "Restore Recently Closed") { MainActor.assumeIsolated { QuickAccessController.shared.restoreRecentlyClosed() } }
+        menu.addItem(item(.annotateClipboard))
+        menu.addItem(item(.pinLast))
+        menu.addItem(.separator())
+        menu.addItem(item(.history))
+        let restore = item(.restoreRecent)
+        restore.title = "Restore Recently Closed"
         restore.isEnabled = MainActor.assumeIsolated { !QuickAccessController.shared.recentlyClosed.isEmpty }
         menu.addItem(restore)
         if !PinWindow.all.isEmpty {
@@ -90,6 +98,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(ClosureMenuItem(title: "Close All Pins") { PinWindow.closeAll() })
         }
         menu.addItem(.separator())
+        let toggleIcons = item(.toggleDesktopIcons)
+        toggleIcons.title = MainActor.assumeIsolated { DesktopIconHider.shared.pinnedHidden } ? "Show Desktop Icons" : "Hide Desktop Icons"
+        menu.addItem(toggleIcons)
         let hide = ClosureMenuItem(title: "Hide Desktop Icons While Capturing") { Settings.shared.hideDesktopIcons.toggle() }
         hide.state = Settings.shared.hideDesktopIcons ? .on : .off
         menu.addItem(hide)
