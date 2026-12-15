@@ -12,6 +12,8 @@ final class CanvasView: NSView, NSTextViewDelegate {
         case moving(UUID, last: CGPoint)
         case handle(UUID, index: Int)
         case cropping(start: CGPoint)
+        case cropMoving(last: CGPoint)
+        case cropHandle(fixed: CGPoint)
     }
 
     private var interaction: Interaction = .idle
@@ -158,6 +160,15 @@ final class CanvasView: NSView, NSTextViewDelegate {
         NSColor.white.withAlphaComponent(0.4).setStroke()
         thirds.lineWidth = 0.5
         thirds.stroke()
+        // Corner grips.
+        NSColor.white.setStroke()
+        let grip = NSBezierPath()
+        grip.lineWidth = 3
+        let g = min(14, r.width / 3, r.height / 3)
+        for (x, y, sx, sy) in [(r.minX, r.minY, 1.0, 1.0), (r.maxX, r.minY, -1.0, 1.0), (r.maxX, r.maxY, -1.0, -1.0), (r.minX, r.maxY, 1.0, -1.0)] {
+            grip.move(to: CGPoint(x: x + sx * g, y: y)); grip.line(to: CGPoint(x: x, y: y)); grip.line(to: CGPoint(x: x, y: y + sy * g))
+        }
+        grip.stroke()
         let px = "\(Int(crop.width / renderer.scale)) × \(Int(crop.height / renderer.scale))  ↩ to crop"
         let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11, weight: .medium), .foregroundColor: NSColor.white]
         let sz = (px as NSString).size(withAttributes: attrs)
@@ -187,6 +198,20 @@ final class CanvasView: NSView, NSTextViewDelegate {
         let tool = editor.tool
 
         if tool == .crop {
+            // An existing crop box can be resized by its corners or moved.
+            if let c = pendingCrop {
+                let corners = [CGPoint(x: c.minX, y: c.minY), CGPoint(x: c.maxX, y: c.minY),
+                               CGPoint(x: c.maxX, y: c.maxY), CGPoint(x: c.minX, y: c.maxY)]
+                if let i = corners.firstIndex(where: { hypot($0.x - p.x, $0.y - p.y) <= handleRadius * 1.6 }) {
+                    interaction = .cropHandle(fixed: corners[(i + 2) % 4])
+                    return
+                }
+                if c.contains(p) {
+                    if event.clickCount == 2 { applyCrop(); return }
+                    interaction = .cropMoving(last: p)
+                    return
+                }
+            }
             interaction = .cropping(start: p)
             pendingCrop = CGRect(origin: p, size: .zero)
             needsDisplay = true
@@ -257,10 +282,14 @@ final class CanvasView: NSView, NSTextViewDelegate {
         switch interaction {
         case .idle:
             return
-        case .cropping(let start):
-            let base = CGRect(origin: .zero, size: state.canvas.size).offsetBy(dx: state.canvas.minX, dy: state.canvas.minY)
+        case .cropping(let start), .cropHandle(let start):
+            let base = state.canvas
             p = SelectionGeometry.clampPoint(p, into: base)
-            pendingCrop = SelectionGeometry.rect(anchor: start, current: p, square: shiftDown).intersection(base)
+            pendingCrop = cropRect(anchor: start, current: p).intersection(base)
+        case .cropMoving(let last):
+            guard let c = pendingCrop else { return }
+            pendingCrop = SelectionGeometry.clampMove(c.offsetBy(dx: p.x - last.x, dy: p.y - last.y), into: state.canvas)
+            interaction = .cropMoving(last: p)
         case .drawing(var a):
             if a.isFreehand {
                 // Shift on the highlighter draws a straight horizontal stroke.
@@ -308,6 +337,8 @@ final class CanvasView: NSView, NSTextViewDelegate {
         case .cropping:
             if let c = pendingCrop, c.width < 4 || c.height < 4 { pendingCrop = nil }
             if event.clickCount == 2 { applyCrop() }
+        case .cropMoving, .cropHandle:
+            break
         case .idle:
             break
         }
@@ -370,6 +401,30 @@ final class CanvasView: NSView, NSTextViewDelegate {
 
     func cancelCrop() { pendingCrop = nil; needsDisplay = true }
 
+    /// A crop box from a fixed corner to the pointer, held to the chosen
+    /// aspect ratio (Shift: square).
+    private func cropRect(anchor a: CGPoint, current c: CGPoint) -> CGRect {
+        guard let ratio = shiftDown ? 1 : editor.cropAspect, ratio > 0 else {
+            return SelectionGeometry.rect(anchor: a, current: c, square: false)
+        }
+        var w = abs(c.x - a.x), h = abs(c.y - a.y)
+        if h == 0 || w / h > ratio { w = h * ratio } else { h = w / ratio }
+        let x = c.x < a.x ? a.x - w : a.x, y = c.y < a.y ? a.y - h : a.y
+        return CGRect(x: x, y: y, width: w, height: h)
+    }
+
+    /// Apply the chosen ratio to the current crop box, keeping its center.
+    func reshapeCrop() {
+        guard let ratio = editor.cropAspect else { return }
+        let base = state.canvas
+        var c = pendingCrop ?? base.insetBy(dx: base.width * 0.05, dy: base.height * 0.05)
+        var w = c.width, h = c.height
+        if w / h > ratio { w = h * ratio } else { h = w / ratio }
+        c = CGRect(x: c.midX - w / 2, y: c.midY - h / 2, width: w, height: h)
+        pendingCrop = SelectionGeometry.clampMove(c, into: base).intersection(base)
+        needsDisplay = true
+    }
+
     // MARK: Text editing
 
     func beginTextEditing(_ id: UUID, isNew: Bool = false) {
@@ -384,16 +439,24 @@ final class CanvasView: NSView, NSTextViewDelegate {
         tv.allowsUndo = false
         tv.isAutomaticQuoteSubstitutionEnabled = false
         tv.isAutomaticSpellingCorrectionEnabled = false
-        tv.font = NSFont.systemFont(ofSize: a.fontSize * k, weight: .bold)
-        tv.textColor = a.textStyle == .pill ? a.color.contrastingText : a.color
+        tv.font = NSFont(descriptor: a.font.fontDescriptor, size: a.fontSize * k) ?? NSFont.systemFont(ofSize: a.fontSize * k, weight: .bold)
+        tv.textColor = a.textForeground
         tv.insertionPointColor = tv.textColor ?? .white
         tv.string = a.text
         tv.textContainerInset = NSSize(width: 0, height: 0)
         tv.textContainer?.lineFragmentPadding = 0
         tv.delegate = self
         tv.wantsLayer = true
-        if a.textStyle == .pill {
-            tv.layer?.backgroundColor = a.color.cgColor
+        if a.textStyle.isBoxed {
+            // Close to the final look while typing.
+            let bg: NSColor
+            switch a.textStyle {
+            case .pill: bg = a.color
+            case .highlight: bg = a.color.withAlphaComponent(0.55)
+            case .typewriter: bg = NSColor(white: 0.98, alpha: 1)
+            default: bg = (a.color.contrastingText == .white ? NSColor.white : NSColor(white: 0.1, alpha: 1)).withAlphaComponent(0.92)
+            }
+            tv.layer?.backgroundColor = bg.cgColor
             tv.layer?.cornerRadius = a.fontSize * 0.35 * k
         } else {
             tv.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.25).cgColor

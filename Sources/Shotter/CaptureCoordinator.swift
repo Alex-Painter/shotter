@@ -48,7 +48,9 @@ final class CaptureCoordinator {
             let secs = Int(parameters["seconds"] ?? "") ?? Settings.shared.selfTimerSeconds
             Task { await selfTimer(seconds: secs) }
         case .openAnnotate:
-            if let path = parameters["path"], let c = Capture.load(from: URL(fileURLWithPath: (path as NSString).expandingTildeInPath)) {
+            if let path = parameters["path"], EditorProject.isProject(URL(fileURLWithPath: path)) {
+                AnnotateWindowController.openProject(at: URL(fileURLWithPath: (path as NSString).expandingTildeInPath))
+            } else if let path = parameters["path"], let c = Capture.load(from: URL(fileURLWithPath: (path as NSString).expandingTildeInPath)) {
                 AnnotateWindowController.open(c)
             } else if let path = parameters["path"] {
                 Toast.show("Couldn't open image", detail: path)
@@ -223,11 +225,12 @@ final class CaptureCoordinator {
     func openImageForAnnotation() {
         NSApp.activate(ignoringOtherApps: true)
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.image]
+        panel.allowedContentTypes = [.image, EditorProject.utType]
         panel.allowsMultipleSelection = true
         guard panel.runModal() == .OK else { return }
         for url in panel.urls {
-            if let c = Capture.load(from: url) { AnnotateWindowController.open(c) }
+            if EditorProject.isProject(url) { AnnotateWindowController.openProject(at: url) }
+            else if let c = Capture.load(from: url) { AnnotateWindowController.open(c) }
             else { Toast.show("Couldn't open image", detail: url.lastPathComponent) }
         }
     }

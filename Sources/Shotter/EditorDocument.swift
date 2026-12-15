@@ -48,13 +48,15 @@ struct EditorState {
     /// bounds; crop shrinks it, drawing past the edge grows it.
     var canvas: CGRect
     var background = BackgroundSettings()
+    /// The first counter's number (CleanShot lets you start anywhere).
+    var counterStart = 1
 }
 
 /// Renders an EditorState. Shared by the on-screen canvas and export, so
 /// what you see is exactly what gets copied or saved.
 final class Renderer {
     let scale: CGFloat
-    private var pixelCache: [UUID: (CGRect, CGImage)] = [:]
+    private var pixelCache: [UUID: (rect: CGRect, key: String, image: CGImage)] = [:]
     private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
     private var wallpaper: CGImage?
 
@@ -111,7 +113,7 @@ final class Renderer {
         let baseRect = CGRect(x: 0, y: 0, width: s.base.width, height: s.base.height)
         Renderer.drawImage(s.base, in: ctx, rect: baseRect)
 
-        let annotations = numberedCounters(s.annotations)
+        let annotations = numberedCounters(s.annotations, start: s.counterStart)
         // Layers: pasted images and redactions sit on the picture,
         // then the spotlight dims it, then marks go on top.
         for a in annotations where a.kind == .image && a.id != hidden { drawAnnotation(a, base: s.base, in: ctx) }
@@ -123,7 +125,8 @@ final class Renderer {
             path.addRect(s.canvas.insetBy(dx: -1, dy: -1))
             for sp in spots { path.addRoundedRect(in: sp.rect, cornerWidth: 6 * scale, cornerHeight: 6 * scale) }
             ctx.addPath(path)
-            ctx.setFillColor(NSColor.black.withAlphaComponent(0.55).cgColor)
+            let dim = 0.2 + 0.7 * (spots.map(\.strength).max() ?? 0.5)
+            ctx.setFillColor(NSColor.black.withAlphaComponent(dim).cgColor)
             ctx.fillPath(using: .evenOdd)
             ctx.restoreGState()
         }
@@ -132,11 +135,17 @@ final class Renderer {
         }
     }
 
-    func numberedCounters(_ list: [Annotation]) -> [Annotation] {
-        var n = 0
+    /// Counters number themselves in drawing order, each style on its own
+    /// sequence (1, 2, 3 and A, B, C can live side by side).
+    func numberedCounters(_ list: [Annotation], start: Int = 1) -> [Annotation] {
+        var next: [CounterStyle: Int] = [:]
         return list.map { a in
             var a = a
-            if a.kind == .counter { a.counterLabel = CounterStyle.numbers.label(index: n); n += 1 }
+            if a.kind == .counter {
+                let n = next[a.counterStyle, default: 0]
+                a.counterLabel = a.counterStyle.label(index: n, start: max(1, start))
+                next[a.counterStyle] = n + 1
+            }
             return a
         }
     }
@@ -239,7 +248,7 @@ final class Renderer {
         ctx.setFillColor(a.color.cgColor)
         ctx.setStrokeColor(a.color.cgColor)
         switch a.arrowStyle {
-        case .tapered:
+        case .tapered, .curved:
             if a.control == nil {
                 // Shaft that widens from a point at the tail to full width at the head.
                 let shaftEnd = CGPoint(x: a.end.x - cos(angle) * headLen * 0.7, y: a.end.y - sin(angle) * headLen * 0.7)
@@ -310,11 +319,43 @@ final class Renderer {
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = ns
         let textRect = box.insetBy(dx: a.textPadding, dy: a.textPadding)
+        let radius = a.fontSize * 0.35
         switch a.textStyle {
         case .pill:
             a.color.setFill()
-            NSBezierPath(roundedRect: box, xRadius: a.fontSize * 0.35, yRadius: a.fontSize * 0.35).fill()
+            NSBezierPath(roundedRect: box, xRadius: radius, yRadius: radius).fill()
             (a.text as NSString).draw(with: textRect, options: [.usesLineFragmentOrigin], attributes: a.textAttributes)
+        case .bordered:
+            let path = NSBezierPath(roundedRect: box.insetBy(dx: a.fontSize * 0.06, dy: a.fontSize * 0.06), xRadius: radius, yRadius: radius)
+            (a.color.contrastingText == .white ? NSColor.white : NSColor(white: 0.1, alpha: 1)).withAlphaComponent(0.92).setFill()
+            path.fill()
+            path.lineWidth = max(2 * scale, a.fontSize * 0.1)
+            a.color.setStroke()
+            path.stroke()
+            (a.text as NSString).draw(with: textRect, options: [.usesLineFragmentOrigin], attributes: a.textAttributes)
+        case .highlight:
+            a.color.withAlphaComponent(0.55).setFill()
+            NSBezierPath(roundedRect: box, xRadius: radius * 0.4, yRadius: radius * 0.4).fill()
+            (a.text as NSString).draw(with: textRect, options: [.usesLineFragmentOrigin], attributes: a.textAttributes)
+        case .typewriter:
+            NSColor(white: 0.98, alpha: 1).setFill()
+            let shadow = NSShadow()
+            shadow.shadowColor = NSColor.black.withAlphaComponent(0.3)
+            shadow.shadowBlurRadius = 4 * scale
+            shadow.shadowOffset = NSSize(width: 0, height: -1 * scale)
+            NSGraphicsContext.saveGraphicsState()
+            shadow.set()
+            NSBezierPath(roundedRect: box, xRadius: radius * 0.3, yRadius: radius * 0.3).fill()
+            NSGraphicsContext.restoreGraphicsState()
+            (a.text as NSString).draw(with: textRect, options: [.usesLineFragmentOrigin], attributes: a.textAttributes)
+        case .shadow:
+            let shadow = NSShadow()
+            shadow.shadowColor = NSColor.black.withAlphaComponent(0.75)
+            shadow.shadowBlurRadius = a.fontSize * 0.25
+            shadow.shadowOffset = NSSize(width: 0, height: -a.fontSize * 0.06)
+            var attrs = a.textAttributes
+            attrs[.shadow] = shadow
+            (a.text as NSString).draw(with: textRect, options: [.usesLineFragmentOrigin], attributes: attrs)
         case .outlined:
             // A contrasting outline keeps text readable on any background.
             var stroke = a.textAttributes
@@ -359,13 +400,15 @@ final class Renderer {
             ctx.setFillColor(NSColor.black.cgColor)
             ctx.fill(r)
         case .pixelate, .blur:
-            if let cached = pixelCache[a.id], cached.0 == r {
-                Renderer.drawImage(cached.1, in: ctx, rect: r)
+            let key = "\(a.redactStyle)\(a.strength)\(ObjectIdentifier(base))"
+            if let cached = pixelCache[a.id], cached.rect == r, cached.key == key {
+                Renderer.drawImage(cached.image, in: ctx, rect: r)
                 return
             }
-            let img = a.redactStyle == .pixelate ? pixelate(base, rect: r, seed: a.id) : blur(base, rect: r)
+            let img = a.redactStyle == .pixelate ? pixelate(base, rect: r, seed: a.id, strength: a.strength)
+                                                 : blur(base, rect: r, strength: a.strength)
             if let img {
-                pixelCache[a.id] = (r, img)
+                pixelCache[a.id] = (r, key, img)
                 Renderer.drawImage(img, in: ctx, rect: r)
             } else {
                 ctx.setFillColor(NSColor.black.cgColor)
@@ -376,8 +419,8 @@ final class Renderer {
 
     /// Pixelate with random noise per block, so the original can't be
     /// recovered by re-pixelating guesses (a known attack on plain mosaics).
-    private func pixelate(_ base: CGImage, rect r: CGRect, seed: UUID) -> CGImage? {
-        let block = max(6, (10 * scale).rounded())
+    private func pixelate(_ base: CGImage, rect r: CGRect, seed: UUID, strength: CGFloat) -> CGImage? {
+        let block = max(4, ((4 + 18 * strength) * scale).rounded())
         let bw = max(1, Int((r.width / block).rounded(.up))), bh = max(1, Int((r.height / block).rounded(.up)))
         guard let small = CGContext(data: nil, width: bw, height: bh, bitsPerComponent: 8, bytesPerRow: bw * 4,
                                     space: CGColorSpace(name: CGColorSpace.sRGB)!,
@@ -407,7 +450,7 @@ final class Renderer {
         return small.makeImage()
     }
 
-    private func blur(_ base: CGImage, rect r: CGRect) -> CGImage? {
+    private func blur(_ base: CGImage, rect r: CGRect, strength: CGFloat) -> CGImage? {
         // Crop with a margin so the blur doesn't pull in transparent edges.
         let margin = 30 * scale
         let src = r.insetBy(dx: -margin, dy: -margin).intersection(CGRect(x: 0, y: 0, width: base.width, height: base.height))
@@ -415,7 +458,7 @@ final class Renderer {
         let ci = CIImage(cgImage: crop).clampedToExtent()
         let f = CIFilter(name: "CIGaussianBlur")!
         f.setValue(ci, forKey: kCIInputImageKey)
-        f.setValue(14 * scale, forKey: kCIInputRadiusKey)
+        f.setValue((4 + 24 * strength) * scale, forKey: kCIInputRadiusKey)
         guard let out = f.outputImage else { return nil }
         // CI is bottom-left: the doc rect inside the crop, flipped.
         let local = CGRect(x: r.minX - src.minX, y: src.maxY - r.maxY, width: r.width, height: r.height)
@@ -433,7 +476,12 @@ final class Renderer {
         case .gradient(let i):
             let g = BackgroundSettings.gradients[i % BackgroundSettings.gradients.count]
             if let grad = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB), colors: [g.1.cgColor, g.2.cgColor] as CFArray, locations: [0, 1]) {
-                ctx.drawLinearGradient(grad, start: CGPoint(x: rect.minX, y: rect.minY), end: CGPoint(x: rect.maxX, y: rect.maxY), options: [])
+                // A linear gradient paints the whole clip area: keep it to the background.
+                ctx.saveGState()
+                ctx.clip(to: rect)
+                ctx.drawLinearGradient(grad, start: CGPoint(x: rect.minX, y: rect.minY), end: CGPoint(x: rect.maxX, y: rect.maxY),
+                                       options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+                ctx.restoreGState()
             }
         case .wallpaper:
             if wallpaper == nil, let screen = NSScreen.main, let url = NSWorkspace.shared.desktopImageURL(for: screen),
@@ -445,7 +493,10 @@ final class Renderer {
                 // Aspect fill.
                 let k = max(rect.width / CGFloat(wp.width), rect.height / CGFloat(wp.height))
                 let w = CGFloat(wp.width) * k, h = CGFloat(wp.height) * k
+                ctx.saveGState()
+                ctx.clip(to: rect)
                 Renderer.drawImage(wp, in: ctx, rect: CGRect(x: rect.midX - w / 2, y: rect.midY - h / 2, width: w, height: h))
+                ctx.restoreGState()
             } else {
                 ctx.setFillColor(NSColor.systemBlue.cgColor)
                 ctx.fill(rect)

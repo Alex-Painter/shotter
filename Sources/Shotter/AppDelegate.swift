@@ -57,6 +57,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for url in urls {
             if let cmd = URLCommand(url: url) {
                 MainActor.assumeIsolated { CaptureCoordinator.shared.run(cmd.command, parameters: cmd.parameters) }
+            } else if url.isFileURL, EditorProject.isProject(url) {
+                MainActor.assumeIsolated { _ = AnnotateWindowController.openProject(at: url) }
             } else if url.isFileURL, let c = Capture.load(from: url) {
                 MainActor.assumeIsolated { _ = AnnotateWindowController.open(c) }
             }
@@ -181,6 +183,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let quick = NSMenuItem(title: "Save to Folder", action: #selector(AnnotateWindowController.quickSave(_:)), keyEquivalent: "s")
         quick.keyEquivalentModifierMask = [.command, .option]
         file.addItem(quick)
+        let project = NSMenuItem(title: "Save as Project…", action: #selector(AnnotateWindowController.saveProject(_:)), keyEquivalent: "s")
+        project.keyEquivalentModifierMask = [.command, .option, .shift]
+        file.addItem(project)
         fileItem.submenu = file
         main.addItem(fileItem)
 
@@ -207,6 +212,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         image.addItem(rl)
         image.addItem(withTitle: "Flip Horizontal", action: #selector(AnnotateWindowController.flipHorizontal(_:)), keyEquivalent: "")
         image.addItem(withTitle: "Flip Vertical", action: #selector(AnnotateWindowController.flipVertical(_:)), keyEquivalent: "")
+        let resize = NSMenuItem(title: "Resize Image…", action: #selector(AnnotateWindowController.resizeImage(_:)), keyEquivalent: "r")
+        resize.keyEquivalentModifierMask = [.command, .option]
+        image.addItem(resize)
+        let crop = ClosureMenuItem(title: "Crop", keyEquivalent: "k") { MainActor.assumeIsolated { AnnotateWindowController.front?.setTool(.crop) } }
+        image.addItem(crop)
         image.addItem(.separator())
         let ocr = NSMenuItem(title: "Copy Text in Image", action: #selector(AnnotateWindowController.copyText(_:)), keyEquivalent: "t")
         ocr.keyEquivalentModifierMask = [.command, .shift]

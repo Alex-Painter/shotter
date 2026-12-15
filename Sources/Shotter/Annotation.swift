@@ -77,11 +77,17 @@ enum Tool: String, CaseIterable {
     }
 }
 
-enum ArrowStyle: String, CaseIterable { case tapered, line, double
-    var title: String { ["tapered": "Arrow", "line": "Thin arrow", "double": "Double-headed"][rawValue]! }
+enum ArrowStyle: String, CaseIterable { case tapered, line, double, curved
+    var title: String { ["tapered": "Arrow", "line": "Thin arrow", "double": "Double-headed", "curved": "Curved"][rawValue]! }
 }
-enum TextStyle: String, CaseIterable { case outlined, plain, pill
-    var title: String { ["outlined": "Outlined", "plain": "Plain", "pill": "Label"][rawValue]! }
+/// Text presets, like CleanShot's seven text styles.
+enum TextStyle: String, CaseIterable { case outlined, plain, shadow, pill, bordered, highlight, typewriter
+    var title: String {
+        ["outlined": "Outlined", "plain": "Plain", "shadow": "Shadow", "pill": "Label",
+         "bordered": "Box", "highlight": "Highlighted", "typewriter": "Typewriter"][rawValue]!
+    }
+    /// Styles drawn on a box get more padding around the text.
+    var isBoxed: Bool { self == .pill || self == .bordered || self == .highlight || self == .typewriter }
 }
 enum RedactStyle: String, CaseIterable { case pixelate, blur, blackout
     var title: String { ["pixelate": "Pixelate", "blur": "Blur", "blackout": "Black out"][rawValue]! }
@@ -90,7 +96,7 @@ enum RedactStyle: String, CaseIterable { case pixelate, blur, blackout
 /// One drawn object. A value type, so undo is just keeping old arrays.
 /// Coordinates are in image pixels (document space).
 struct Annotation: Identifiable {
-    enum Kind { case arrow, line, rectangle, filledRectangle, ellipse, pencil, highlighter, text, counter, redact, spotlight, image }
+    enum Kind: String { case arrow, line, rectangle, filledRectangle, ellipse, pencil, highlighter, text, counter, redact, spotlight, image }
 
     let id: UUID
     var kind: Kind
@@ -104,12 +110,15 @@ struct Annotation: Identifiable {
     var arrowStyle: ArrowStyle = .tapered
     var textStyle: TextStyle = .outlined
     var redactStyle: RedactStyle = .pixelate
+    var counterStyle: CounterStyle = .numbers
+    /// Redaction strength (block size, blur radius) or spotlight dimming, 0...1.
+    var strength: CGFloat = 0.5
     var image: CGImage?
     /// Counter label, filled in at render time from document order.
     var counterLabel: String = ""
 
-    init(kind: Kind, color: NSColor, lineWidth: CGFloat, points: [CGPoint]) {
-        id = UUID()
+    init(kind: Kind, color: NSColor, lineWidth: CGFloat, points: [CGPoint], id: UUID = UUID()) {
+        self.id = id
         self.kind = kind
         self.color = color
         self.lineWidth = lineWidth
@@ -119,13 +128,26 @@ struct Annotation: Identifiable {
     func copyWithNewID(offset: CGFloat) -> Annotation {
         var a = Annotation(kind: kind, color: color, lineWidth: lineWidth, points: points.map { CGPoint(x: $0.x + offset, y: $0.y + offset) })
         a.text = text; a.fontSize = fontSize; a.arrowStyle = arrowStyle; a.textStyle = textStyle
-        a.redactStyle = redactStyle; a.image = image
+        a.redactStyle = redactStyle; a.image = image; a.counterStyle = counterStyle; a.strength = strength
         return a
     }
 
     var start: CGPoint { points.first ?? .zero }
     var end: CGPoint { points.count > 1 ? points[1] : start }
-    var control: CGPoint? { (kind == .arrow || kind == .line) && points.count > 2 ? points[2] : nil }
+    /// The curve's control point: one the user dragged, or for the curved
+    /// arrow style a gentle bend to the left of the direction of travel.
+    var control: CGPoint? {
+        guard kind == .arrow || kind == .line else { return nil }
+        if points.count > 2 { return points[2] }
+        if kind == .arrow && arrowStyle == .curved {
+            let dx = end.x - start.x, dy = end.y - start.y
+            let len = hypot(dx, dy)
+            guard len > 1 else { return nil }
+            let bend = len * 0.28
+            return CGPoint(x: (start.x + end.x) / 2 + dy / len * bend, y: (start.y + end.y) / 2 - dx / len * bend)
+        }
+        return nil
+    }
 
     var rect: CGRect {
         CGRect(x: min(start.x, end.x), y: min(start.y, end.y), width: abs(end.x - start.x), height: abs(end.y - start.y))
@@ -137,21 +159,29 @@ struct Annotation: Identifiable {
 
     // MARK: Text & counter metrics
 
-    var font: NSFont { NSFont.systemFont(ofSize: fontSize, weight: .bold) }
+    var font: NSFont {
+        textStyle == .typewriter ? NSFont.monospacedSystemFont(ofSize: fontSize, weight: .semibold)
+                                 : NSFont.systemFont(ofSize: fontSize, weight: .bold)
+    }
+
+    /// The text's own color in this style.
+    var textForeground: NSColor {
+        switch textStyle {
+        case .pill: return color.contrastingText
+        case .highlight: return NSColor(white: 0.08, alpha: 1)
+        default: return color
+        }
+    }
 
     var textAttributes: [NSAttributedString.Key: Any] {
         let para = NSMutableParagraphStyle()
         para.alignment = .left
         var attrs: [NSAttributedString.Key: Any] = [.font: font, .paragraphStyle: para]
-        switch textStyle {
-        case .plain: attrs[.foregroundColor] = color
-        case .outlined: attrs[.foregroundColor] = color
-        case .pill: attrs[.foregroundColor] = color.contrastingText
-        }
+        attrs[.foregroundColor] = textForeground
         return attrs
     }
 
-    var textPadding: CGFloat { textStyle == .pill ? fontSize * 0.45 : fontSize * 0.12 }
+    var textPadding: CGFloat { textStyle.isBoxed ? fontSize * 0.45 : fontSize * 0.12 }
 
     var textSize: CGSize {
         let s = (text.isEmpty ? " " : text) as NSString

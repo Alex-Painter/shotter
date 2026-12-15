@@ -6,10 +6,21 @@ final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
     private static var open: [AnnotateWindowController] = []
     static var openCount: Int { open.count }
     static var frames: [NSRect] { open.compactMap { $0.window?.frame } }
+    /// The editor in front, for menu items that act on it.
+    static var front: AnnotateWindowController? {
+        open.first { $0.window?.isKeyWindow == true } ?? open.last
+    }
 
     @discardableResult
-    static func open(_ capture: Capture) -> AnnotateWindowController {
+    static func open(_ capture: Capture, state: EditorState? = nil, projectURL: URL? = nil) -> AnnotateWindowController {
         let c = AnnotateWindowController(capture: capture)
+        if let state {
+            c.state = state
+            c.projectURL = projectURL
+            c.window?.representedURL = projectURL
+            c.backgroundPanel.sync()
+            c.updateStylePopup()
+        }
         open.append(c)
         AppPolicy.windowOpened()
         c.showWindow(nil)
@@ -24,14 +35,26 @@ final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
     var state: EditorState { didSet { canvas.needsDisplay = true; updateInfo() } }
     private let undoStack = UndoManager()
     private var pendingChange: EditorState?
+    /// The .shotter file this editor was opened from or last saved to.
+    private var projectURL: URL?
 
     private(set) var tool: Tool = .arrow
+    /// Width / height the crop box keeps, or nil for free.
+    private(set) var cropAspect: CGFloat?
+    private var cropAspectIndex = 0
+    private var cropAspectChoices: [(String, CGFloat?)] {
+        [("Freeform", nil), ("Original", state.canvas.width / max(1, state.canvas.height)),
+         ("Square", 1), ("16:9", 16 / 9), ("4:3", 4 / 3), ("3:2", 3 / 2), ("9:16", 9 / 16), ("3:4", 3 / 4)]
+    }
     private var colorIndex: Int { didSet { UserDefaults.standard.set(colorIndex, forKey: "Editor.ColorIndex") } }
     private var customColor: NSColor?
     private var sizeIndex: Int { didSet { UserDefaults.standard.set(sizeIndex, forKey: "Editor.SizeIndex") } }
     private var arrowStyle = ArrowStyle(rawValue: UserDefaults.standard.string(forKey: "Editor.ArrowStyle") ?? "") ?? .tapered
     private var textStyle = TextStyle(rawValue: UserDefaults.standard.string(forKey: "Editor.TextStyle") ?? "") ?? .outlined
     private var redactStyle = RedactStyle(rawValue: UserDefaults.standard.string(forKey: "Editor.RedactStyle") ?? "") ?? .pixelate
+    private var counterStyle = CounterStyle(rawValue: UserDefaults.standard.string(forKey: "Editor.CounterStyle") ?? "") ?? .numbers
+    private var redactStrength = UserDefaults.standard.object(forKey: "Editor.RedactStrength") as? Double ?? 0.5
+    private var spotlightStrength = UserDefaults.standard.object(forKey: "Editor.SpotlightStrength") as? Double ?? 0.5
 
     private(set) var canvas: CanvasView!
     private var toolButtons: [Tool: NSButton] = [:]
@@ -39,6 +62,10 @@ final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
     private var colorWell: NSColorWell!
     private var sizeControl: NSSegmentedControl!
     private var stylePopup: NSPopUpButton!
+    private var strengthSlider: NSSlider!
+    private var counterStartField: NSTextField!
+    private var counterStartStepper: NSStepper!
+    private var counterStartBox: NSStackView!
     private var infoLabel: NSTextField!
     private var backgroundPanel: BackgroundPanel!
     private var backgroundButton: NSButton!
@@ -125,6 +152,34 @@ final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
         stylePopup.action = #selector(styleChanged(_:))
         stylePopup.widthAnchor.constraint(equalToConstant: 130).isActive = true
         top.addArrangedSubview(stylePopup)
+
+        // Strength for redaction and spotlight dimming.
+        strengthSlider = NSSlider(value: 0.5, minValue: 0, maxValue: 1, target: self, action: #selector(strengthChanged(_:)))
+        strengthSlider.isContinuous = true
+        strengthSlider.controlSize = .small
+        strengthSlider.widthAnchor.constraint(equalToConstant: 90).isActive = true
+        strengthSlider.setAccessibilityIdentifier("editor.strength")
+        top.addArrangedSubview(strengthSlider)
+
+        // Where counters start.
+        let startLabel = NSTextField(labelWithString: "Start")
+        startLabel.textColor = .secondaryLabelColor
+        startLabel.font = .systemFont(ofSize: 11)
+        counterStartField = NSTextField(string: "1")
+        counterStartField.alignment = .center
+        counterStartField.widthAnchor.constraint(equalToConstant: 34).isActive = true
+        counterStartField.target = self
+        counterStartField.action = #selector(counterStartEdited(_:))
+        counterStartStepper = NSStepper()
+        counterStartStepper.minValue = 1
+        counterStartStepper.maxValue = 999
+        counterStartStepper.integerValue = 1
+        counterStartStepper.target = self
+        counterStartStepper.action = #selector(counterStartStepped(_:))
+        counterStartBox = NSStackView(views: [startLabel, counterStartField, counterStartStepper])
+        counterStartBox.spacing = 3
+        counterStartBox.toolTip = "First counter number"
+        top.addArrangedSubview(counterStartBox)
 
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
@@ -243,6 +298,8 @@ final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
         a.arrowStyle = arrowStyle
         a.textStyle = textStyle
         a.redactStyle = redactStyle
+        a.counterStyle = counterStyle
+        a.strength = kind == .spotlight ? spotlightStrength : redactStrength
         a.fontSize = fontSize
         return a
     }
@@ -297,10 +354,18 @@ final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
     }
 
     /// The style popup shows options for the current tool (or selection).
-    private func updateStylePopup() {
+    fileprivate func updateStylePopup() {
         guard let stylePopup else { return }
         stylePopup.removeAllItems()
         let kind = selectedAnnotation?.kind ?? tool.kind
+        if tool == .crop {
+            cropAspectChoices.forEach { stylePopup.addItem(withTitle: $0.0) }
+            stylePopup.selectItem(at: cropAspectIndex)
+            stylePopup.isHidden = false
+            strengthSlider?.isHidden = true
+            counterStartBox?.isHidden = true
+            return
+        }
         switch kind {
         case .arrow?:
             ArrowStyle.allCases.forEach { stylePopup.addItem(withTitle: $0.title) }
@@ -314,13 +379,65 @@ final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
             RedactStyle.allCases.forEach { stylePopup.addItem(withTitle: $0.title) }
             stylePopup.selectItem(at: RedactStyle.allCases.firstIndex(of: selectedAnnotation?.redactStyle ?? redactStyle)!)
             stylePopup.isHidden = false
+        case .counter?:
+            ["1, 2, 3", "A, B, C", "I, II, III"].forEach { stylePopup.addItem(withTitle: $0) }
+            stylePopup.selectItem(at: CounterStyle.allCases.firstIndex(of: selectedAnnotation?.counterStyle ?? counterStyle)!)
+            stylePopup.isHidden = false
         default:
             stylePopup.isHidden = true
         }
+        let redactLike = kind == .redact || kind == .spotlight
+        strengthSlider?.isHidden = !redactLike
+        if redactLike {
+            let blackout = (selectedAnnotation?.redactStyle ?? redactStyle) == .blackout && kind == .redact
+            strengthSlider.isEnabled = !blackout
+            strengthSlider.doubleValue = Double(selectedAnnotation?.strength ?? CGFloat(kind == .spotlight ? spotlightStrength : redactStrength))
+            strengthSlider.toolTip = kind == .spotlight ? "How dark the rest gets" : "Strength"
+        }
+        counterStartBox?.isHidden = kind != .counter
+        counterStartField?.integerValue = state.counterStart
+        counterStartStepper?.integerValue = state.counterStart
+    }
+
+    @objc private func strengthChanged(_ sender: NSSlider) {
+        let v = sender.doubleValue
+        let kind = selectedAnnotation?.kind ?? tool.kind
+        if kind == .spotlight {
+            spotlightStrength = v
+            UserDefaults.standard.set(v, forKey: "Editor.SpotlightStrength")
+        } else {
+            redactStrength = v
+            UserDefaults.standard.set(v, forKey: "Editor.RedactStrength")
+        }
+        guard let id = canvas.selection, let i = state.annotations.firstIndex(where: { $0.id == id }) else { return }
+        // One undo step per slider drag.
+        beginChange()
+        state.annotations[i].strength = CGFloat(v)
+        if NSApp.currentEvent?.type == .leftMouseUp || NSApp.currentEvent?.type != .leftMouseDragged { endChange() }
+    }
+
+    @objc private func counterStartEdited(_ sender: NSTextField) { setCounterStart(sender.integerValue) }
+    @objc private func counterStartStepped(_ sender: NSStepper) { setCounterStart(sender.integerValue) }
+
+    private func setCounterStart(_ n: Int) {
+        let v = max(1, min(999, n))
+        counterStartField.integerValue = v
+        counterStartStepper.integerValue = v
+        guard v != state.counterStart else { return }
+        pushUndo()
+        state.counterStart = v
+        window?.makeFirstResponder(canvas)
     }
 
     @objc private func styleChanged(_ sender: NSPopUpButton) {
         let i = sender.indexOfSelectedItem
+        if tool == .crop {
+            cropAspectIndex = i
+            cropAspect = cropAspectChoices[i].1
+            canvas.reshapeCrop()
+            window?.makeFirstResponder(canvas)
+            return
+        }
         let kind = selectedAnnotation?.kind ?? tool.kind
         switch kind {
         case .arrow?:
@@ -335,6 +452,11 @@ final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
             redactStyle = RedactStyle.allCases[i]
             UserDefaults.standard.set(redactStyle.rawValue, forKey: "Editor.RedactStyle")
             applyToSelection { $0.redactStyle = RedactStyle.allCases[i] }
+            updateStylePopup()
+        case .counter?:
+            counterStyle = CounterStyle.allCases[i]
+            UserDefaults.standard.set(counterStyle.rawValue, forKey: "Editor.CounterStyle")
+            applyToSelection { $0.counterStyle = CounterStyle.allCases[i] }
         default: break
         }
         window?.makeFirstResponder(canvas)
@@ -390,9 +512,9 @@ final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private static func fingerprint(_ s: EditorState) -> String {
-        var out = "\(s.canvas)|\(s.background)|\(s.base.width)x\(s.base.height)|\(ObjectIdentifier(s.base))"
+        var out = "\(s.canvas)|\(s.background)|\(s.counterStart)|\(s.base.width)x\(s.base.height)|\(ObjectIdentifier(s.base))"
         for a in s.annotations {
-            out += "|\(a.id)\(a.points)\(a.text)\(a.color)\(a.lineWidth)\(a.fontSize)\(a.arrowStyle)\(a.textStyle)\(a.redactStyle)"
+            out += "|\(a.id)\(a.points)\(a.text)\(a.color)\(a.lineWidth)\(a.fontSize)\(a.arrowStyle)\(a.textStyle)\(a.redactStyle)\(a.counterStyle)\(a.strength)"
         }
         return out
     }
@@ -596,6 +718,95 @@ final class AnnotateWindowController: NSWindowController, NSWindowDelegate {
         canvas.selection = nil
     }
 
+    // MARK: Project files
+
+    /// Open a .shotter project, ready to keep editing.
+    @discardableResult
+    static func openProject(at url: URL) -> Bool {
+        do {
+            let p = try EditorProject.read(from: url)
+            guard let s = p.state() else { throw CocoaError(.fileReadCorruptFile) }
+            let c = Capture(image: s.base, scale: CGFloat(p.scale), kind: .opened)
+            open(c, state: s, projectURL: url)
+            return true
+        } catch {
+            Toast.show("Couldn't open project", detail: url.lastPathComponent)
+            NSLog("shotter: project open failed: \(error)")
+            return false
+        }
+    }
+
+    @objc func saveProject(_ sender: Any?) {
+        canvas.commitTextEditing()
+        guard let project = EditorProject(state: state, scale: renderer.scale) else { NSSound.beep(); return }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [EditorProject.utType]
+        let base = (projectURL?.deletingPathExtension().lastPathComponent) ?? (capture.fileName as NSString).deletingPathExtension
+        panel.nameFieldStringValue = base + "." + EditorProject.fileExtension
+        panel.directoryURL = projectURL?.deletingLastPathComponent() ?? Settings.shared.saveFolder
+        panel.message = "A project keeps every annotation editable. Open it in Shotter to keep working."
+        panel.beginSheetModal(for: window!) { [weak self] resp in
+            guard resp == .OK, let url = panel.url else { return }
+            do {
+                try project.write(to: url)
+                self?.projectURL = url
+                self?.window?.representedURL = url
+                Toast.show("Project saved", detail: url.lastPathComponent)
+            } catch { NSAlert(error: error).runModal() }
+        }
+    }
+
+    // MARK: Resize (bakes annotations into the image, like rotate)
+
+    @objc func resizeImage(_ sender: Any?) {
+        canvas.commitTextEditing()
+        let s = renderer.scale
+        let curW = Int(state.canvas.width / s), curH = Int(state.canvas.height / s)
+        let alert = NSAlert()
+        alert.messageText = "Resize Image"
+        alert.informativeText = "Current size: \(curW) × \(curH) pt" + (s > 1 ? " (\(Int(state.canvas.width)) × \(Int(state.canvas.height)) px)" : "")
+        let wField = NSTextField(string: "\(curW)"), hField = NSTextField(string: "\(curH)")
+        let keep = NSButton(checkboxWithTitle: "Keep proportions", target: nil, action: nil)
+        keep.state = .on
+        for f in [wField, hField] { f.alignment = .right; f.widthAnchor.constraint(equalToConstant: 70).isActive = true }
+        let ratio = Double(curW) / Double(max(1, curH))
+        let sync = ResizeFieldSync(w: wField, h: hField, keep: keep, ratio: ratio)
+        wField.delegate = sync; hField.delegate = sync
+        let grid = NSGridView(views: [[NSTextField(labelWithString: "Width"), wField, NSTextField(labelWithString: "pt")],
+                                      [NSTextField(labelWithString: "Height"), hField, NSTextField(labelWithString: "pt")],
+                                      [NSGridCell.emptyContentView, keep, NSGridCell.emptyContentView]])
+        grid.rowSpacing = 8
+        grid.frame = NSRect(x: 0, y: 0, width: 240, height: 84)
+        alert.accessoryView = grid
+        alert.addButton(withTitle: "Resize")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = wField
+        alert.beginSheetModal(for: window!) { [weak self] resp in
+            _ = sync
+            guard resp == .alertFirstButtonReturn, let self else { return }
+            let w = max(1, wField.integerValue), h = max(1, hField.integerValue)
+            guard w != curW || h != curH else { return }
+            self.resizeTo(pixelWidth: Int(CGFloat(w) * s), pixelHeight: Int(CGFloat(h) * s))
+        }
+    }
+
+    private func resizeTo(pixelWidth w: Int, pixelHeight h: Int) {
+        var flat = state
+        flat.background = BackgroundSettings()
+        guard let img = renderer.export(flat),
+              let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: img.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        else { NSSound.beep(); return }
+        ctx.interpolationQuality = .high
+        ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+        guard let out = ctx.makeImage() else { return }
+        pushUndo()
+        let bg = state.background
+        state = EditorState(base: out, canvas: CGRect(x: 0, y: 0, width: w, height: h), background: bg)
+        canvas.selection = nil
+    }
+
     // MARK: Closing
 
     func closeDiscarding() { window?.close() }
@@ -738,5 +949,16 @@ final class DragHandleView: NSView, NSDraggingSource {
     func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation { .copy }
     func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
         onDragEnded?(operation != [])
+    }
+}
+
+/// Keeps width and height in proportion while typing in the resize sheet.
+final class ResizeFieldSync: NSObject, NSTextFieldDelegate {
+    let w: NSTextField, h: NSTextField, keep: NSButton, ratio: Double
+    init(w: NSTextField, h: NSTextField, keep: NSButton, ratio: Double) { self.w = w; self.h = h; self.keep = keep; self.ratio = ratio }
+    func controlTextDidChange(_ note: Notification) {
+        guard keep.state == .on, let f = note.object as? NSTextField else { return }
+        if f === w { h.integerValue = Int((Double(w.integerValue) / ratio).rounded()) }
+        else { w.integerValue = Int((Double(h.integerValue) * ratio).rounded()) }
     }
 }
