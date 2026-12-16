@@ -57,7 +57,13 @@ final class SettingsModel: ObservableObject {
     @Published var corner: OverlayCorner { didSet { s.overlayCorner = corner } }
     @Published var overlaySize: OverlaySize { didSet { s.overlaySize = overlaySize } }
     @Published var overlayDisplay: OverlayDisplay { didSet { s.overlayDisplay = overlayDisplay } }
-    @Published var autoClose: Int { didSet { s.overlayAutoCloseSeconds = autoClose } }
+    @Published var autoClose: Int {
+        didSet {
+            s.overlayAutoCloseSeconds = autoClose
+            // Thumbnails already on screen pick up the new duration.
+            MainActor.assumeIsolated { QuickAccessController.shared.restartTimers() }
+        }
+    }
     @Published var autoCloseAction: OverlayCloseAction { didSet { s.overlayAutoCloseAction = autoCloseAction } }
     @Published var magnifier: Bool { didSet { s.showMagnifier = magnifier } }
     @Published var crosshair: Bool { didSet { s.showCrosshair = crosshair } }
@@ -268,9 +274,11 @@ struct QuickAccessSettings: View {
             }
             Section("Auto-close") {
                 Picker("Close automatically", selection: $m.autoClose) {
+                    ForEach(OverlayAutoClose.choices, id: \.self) { Text(OverlayAutoClose.title($0)).tag($0) }
                     Text("Never").tag(0)
-                    ForEach([5, 10, 20, 30, 60], id: \.self) { Text("After \($0) seconds").tag($0) }
                 }
+                Text("The timer pauses while the pointer is over a thumbnail and starts again when it leaves.")
+                    .font(.callout).foregroundStyle(.secondary)
                 if m.autoClose > 0 {
                     Picker("When closing", selection: $m.autoCloseAction) {
                         ForEach(OverlayCloseAction.allCases, id: \.self) { Text($0.title).tag($0) }

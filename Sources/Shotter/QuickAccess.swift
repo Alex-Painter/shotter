@@ -107,6 +107,12 @@ final class QuickAccessController {
         layout()
     }
 
+    /// Re-arm every thumbnail's auto-close timer, e.g. after the setting
+    /// changes. A hovered thumbnail stays paused until the pointer leaves.
+    func restartTimers() {
+        for p in panels where !p.thumbnail.isHovering { p.startTimer() }
+    }
+
     func closeAll() { panels.forEach { close($0, animated: true) } }
 
     func saveAll() {
@@ -241,16 +247,17 @@ final class QuickAccessPanel: NSPanel {
     // MARK: Auto close
 
     func startTimer() {
+        autoCloseTimer?.invalidate()
+        autoCloseTimer = nil
         let secs = Settings.shared.overlayAutoCloseSeconds
         guard secs > 0 else { return }
-        autoCloseTimer?.invalidate()
         autoCloseTimer = Timer.scheduledTimer(withTimeInterval: TimeInterval(secs), repeats: false) { [weak self] _ in
             guard let self else { return }
             MainActor.assumeIsolated {
                 if Settings.shared.overlayAutoCloseAction == .save, self.capture.savedURL == nil {
                     self.capture.saveToFolder()
                 }
-                self.controller?.close(self)
+                self.controller?.close(self, towardEdge: true)
             }
         }
     }
@@ -271,6 +278,7 @@ final class QuickAccessView: NSView, NSDraggingSource {
     var isNewest = false { didSet { updateBorder() } }
     private let infoLabel = NSTextField(labelWithString: "")
     private var hovering = false { didSet { updateHover() } }
+    var isHovering: Bool { hovering }
 
     init(frame: NSRect, capture: Capture) {
         self.capture = capture
