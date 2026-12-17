@@ -42,6 +42,15 @@ enum OverlayCloseAction: String, CaseIterable {
     var title: String { self == .close ? "Close (keep in history)" : "Save to folder" }
 }
 
+/// How long a Quick Access thumbnail stays before it closes itself. 0 = never.
+enum OverlayAutoClose {
+    static let defaultSeconds = 10
+    static let choices = [3, 5, 10, 15, 30, 60]
+    static func title(_ secs: Int) -> String {
+        secs <= 0 ? "Never" : secs < 60 ? "After \(secs) seconds" : "After \(secs / 60) minute\(secs >= 120 ? "s" : "")"
+    }
+}
+
 enum OverlayDisplay: String, CaseIterable {
     case withCursor, main
     var title: String { self == .withCursor ? "Display with the pointer" : "Main display" }
@@ -77,7 +86,7 @@ final class Settings {
             "AlsoCopyToClipboard": false,
             "OverlayCorner": OverlayCorner.bottomLeft.rawValue,
             "OverlaySize": OverlaySize.medium.rawValue,
-            "OverlayAutoCloseSeconds": 0,
+            "OverlayAutoCloseSeconds": OverlayAutoClose.defaultSeconds,
             "OverlayAutoCloseAction": OverlayCloseAction.close.rawValue,
             "OverlayDisplay": OverlayDisplay.withCursor.rawValue,
             "ShowMagnifier": true,

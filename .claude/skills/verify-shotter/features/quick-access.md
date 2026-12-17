@@ -16,7 +16,7 @@ as a PNG file. Several captures stack.
 - QA-6 swipe toward the screen edge with two fingers hides it.
 - QA-7 right-click menu: Copy, Save, Save As, Annotate, Pin, Show in Finder, Move to Trash, Close All, Save All.
 - QA-8 menu bar → Restore Recently Closed brings back the last closed thumbnail.
-- QA-9 auto-close after N seconds (Settings), paused while hovered.
+- QA-9 auto-close after N seconds (Settings → Overlay → Auto-close; default 10 s, or Never), paused while hovered, slides out toward the edge. Changing the setting re-arms thumbnails already on screen.
 - QA-10 double-click opens the annotator.
 
 ## How to get to it (user POV)
@@ -33,6 +33,7 @@ Preconditions: baseline; one AREA capture done; read the newest frame from `evid
 - QA-3 (copy): hover, `$DRIVE key cmd+c , sleep 600` → `evidence.sh clipboard` shows `PNGf` with the capture's size.
 - QA-4: `open "$RUN_DIR/saves"` (Finder window), then `$DRIVE drag <thumb center> <finder window center> 30 , sleep 1000` → a new `Shotter … .png` appears in that folder; thumbnail closed.
 - QA-5: take 3 area captures → `quickAccessThumbnails = 3`, frames stacked vertically 12 pt apart.
+- QA-9: `launch.sh --replace --auto-close 3`, one area capture, pointer kept away from the corner → `sleep 4` → `evidence.sh status` shows `quickAccessThumbnails = 0`. Repeat with the pointer parked on the thumbnail for 5 s → still 1; move away, wait 4 s → 0.
 - QA-8: close a thumbnail (⌘W), click the menu bar icon → Restore Recently Closed → count back up.
 
 ## Gotchas

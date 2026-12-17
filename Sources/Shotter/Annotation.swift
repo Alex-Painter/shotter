@@ -246,9 +246,13 @@ struct Annotation: Identifiable {
     func curvePoints(segments: Int) -> [CGPoint] {
         guard let c = control else { return [start, end] }
         return (0...segments).map { i in
-            let t = CGFloat(i) / CGFloat(segments), u = 1 - t
-            return CGPoint(x: u * u * start.x + 2 * u * t * c.x + t * t * end.x,
-                           y: u * u * start.y + 2 * u * t * c.y + t * t * end.y)
+            // Split into typed terms: the one-line form times out Swift 6.1's type checker.
+            let t: CGFloat = CGFloat(i) / CGFloat(segments)
+            let u: CGFloat = 1 - t
+            let a: CGFloat = u * u, b: CGFloat = 2 * u * t, e: CGFloat = t * t
+            let x: CGFloat = a * start.x + b * c.x + e * end.x
+            let y: CGFloat = a * start.y + b * c.y + e * end.y
+            return CGPoint(x: x, y: y)
         }
     }
 

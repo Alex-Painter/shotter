@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 # Build Shotter and launch an instance for verification.
 #
-#   launch.sh [--replace] [--no-build] [--after showOverlay|copy|save|annotate|pin] [--alt-keys]
+#   launch.sh [--replace] [--no-build] [--after showOverlay|copy|save|annotate|pin] [--alt-keys] [--auto-close SECONDS]
 #
 # --alt-keys moves this instance's capture shortcuts to ⌥⇧⌘3/4/5/6/2/8, for
 # a Mac where the macOS screenshot shortcuts are still on (macOS then takes
 # the first drag or key of every ⇧⌘4/⇧⌘5 overlay) or another app owns ⇧⌘2.
 # smoke.sh reads the keys from instance.env.
+#
+# --auto-close sets the Quick Access auto-close timer (default 0 = never, so
+# thumbnails stay put while other features are driven).
 #
 # Starts build/Shotter.app with saves and history pointed at a fresh run
 # folder (verify-evidence/<run-id>/), so the user's own history and Desktop
@@ -17,13 +20,14 @@
 set -euo pipefail
 source "$(dirname "$0")/common.sh"
 
-REPLACE=0; BUILD=1; AFTER=showOverlay; ALT=0
+REPLACE=0; BUILD=1; AFTER=showOverlay; ALT=0; AUTO_CLOSE=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --replace) REPLACE=1 ;;
     --no-build) BUILD=0 ;;
     --after) AFTER="$2"; shift ;;
     --alt-keys) ALT=1 ;;
+    --auto-close) AUTO_CLOSE="$2"; shift ;;
     *) echo "unknown option $1" >&2; exit 2 ;;
   esac
   shift
@@ -82,7 +86,7 @@ open -n "$APP" --args "${KEY_ARGS[@]+"${KEY_ARGS[@]}"}" \
   -AfterCapture "$AFTER" \
   -HasCompletedOnboarding YES \
   -PlaySound NO \
-  -OverlayAutoCloseSeconds 0
+  -OverlayAutoCloseSeconds "$AUTO_CLOSE"
 
 # Ready = the app wrote its launch status (after we launched it).
 STATUS="$RUN_DIR/data/status.json"
