@@ -5,7 +5,7 @@ enum SelectionMode { case area, window, text, scrolling, allInOne }
 
 /// What to do with a selected area. Usually fixed by the mode; All-In-One
 /// lets the user pick after selecting.
-enum AreaIntent { case capture, text, scrolling }
+enum AreaIntent { case capture, text, scrolling, record }
 
 enum SelectionResult {
     /// A rect in the snapshot's points (top-left origin).
@@ -450,6 +450,7 @@ final class SelectionView: NSView {
                 case "t": finishEditable(.text); return
                 case "s": finishEditable(.scrolling); return
                 case "c": finishEditable(.capture); return
+                case "r": finishEditable(.record); return
                 default: break
                 }
             }
@@ -754,6 +755,7 @@ final class AllInOneToolbar: NSVisualEffectView, NSTextFieldDelegate {
         capture.keyEquivalent = "\r"
         let scrolling = button("Scrolling", "arrow.up.and.down.text.horizontal", "S", #selector(scrollingTapped))
         let text = button("Text", "text.viewfinder", "T", #selector(textTapped))
+        let record = button("Record", "record.circle", "R", #selector(recordTapped))
         for f in [widthField, heightField] {
             f.alignment = .center
             f.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
@@ -771,7 +773,7 @@ final class AllInOneToolbar: NSVisualEffectView, NSTextFieldDelegate {
         close.bezelStyle = .texturedRounded
         close.toolTip = "Cancel (Esc)"
 
-        let stack = NSStackView(views: [capture, scrolling, text, divider(), widthField, times, heightField, divider(), close])
+        let stack = NSStackView(views: [capture, scrolling, text, record, divider(), widthField, times, heightField, divider(), close])
         stack.spacing = 6
         stack.edgeInsets = NSEdgeInsets(top: 6, left: 8, bottom: 6, right: 8)
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -802,6 +804,7 @@ final class AllInOneToolbar: NSVisualEffectView, NSTextFieldDelegate {
     @objc private func captureTapped() { owner?.finishEditable(.capture) }
     @objc private func scrollingTapped() { owner?.finishEditable(.scrolling) }
     @objc private func textTapped() { owner?.finishEditable(.text) }
+    @objc private func recordTapped() { owner?.finishEditable(.record) }
     @objc private func cancelTapped() { owner?.cancel() }
 
     @objc private func sizeEdited(_ sender: NSTextField) {

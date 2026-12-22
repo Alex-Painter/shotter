@@ -15,6 +15,8 @@ let package = Package(
             dependencies: ["ShotterCore"],
             linkerSettings: [
                 .linkedFramework("AppKit"),
+                .linkedFramework("AVFoundation"),
+                .linkedFramework("AVKit"),
                 .linkedFramework("Carbon"),
                 .linkedFramework("ScreenCaptureKit"),
                 .linkedFramework("Vision"),

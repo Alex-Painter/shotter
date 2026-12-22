@@ -38,5 +38,6 @@ Each feature file has an H1, a one-paragraph description, then four H2s:
 - [Quick Access Overlay](./quick-access.md): thumbnail, hover buttons, ⌘C/⌘S/⌘E/⌘P/⌘W, drag-out, swipe, stacking, restore.
 - [Annotate editor](./annotate.md): tools and single-key shortcuts, styles, undo, crop, background, export.
 - [Text recognition (OCR)](./ocr.md): ⇧⌘2 to clipboard, QR codes, editor "Copy Text".
+- [Screen recording](./recording.md): area, window, fullscreen, video and GIF, sound, pause, trim.
 - [Pin](./pin.md): floating screenshot, move, resize, opacity, lock, close.
 - [History, settings and setup](./history-settings.md)

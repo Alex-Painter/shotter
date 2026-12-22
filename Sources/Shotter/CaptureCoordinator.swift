@@ -8,6 +8,7 @@ final class CaptureCoordinator {
     static let shared = CaptureCoordinator()
 
     private(set) var lastCapture: Capture?
+    private(set) var lastRecording: Capture?
     private var busy = false
 
     /// After-capture actions for the capture in progress, when a URL asked
@@ -29,11 +30,13 @@ final class CaptureCoordinator {
         }.flatMap { $0.isEmpty ? nil : $0 } }
         // A rectangle in the URL captures it directly, without the overlay:
         // shotter://capture-area?x=100&y=100&width=640&height=400[&display=2]
-        if [.captureArea, .captureText, .scrollingCapture, .allInOne].contains(cmd), let rect = Self.rect(from: parameters) {
+        if [.captureArea, .captureText, .scrollingCapture, .allInOne, .recordArea].contains(cmd), let rect = Self.rect(from: parameters) {
             let display = Int(parameters["display"] ?? "") ?? 1
-            let intent: AreaIntent = cmd == .captureText ? .text : cmd == .scrollingCapture ? .scrolling : .capture
+            if cmd == .recordArea, RecordingController.isActive { NSSound.beep(); return }
+            let intent: AreaIntent = cmd == .captureText ? .text : cmd == .scrollingCapture ? .scrolling : cmd == .recordArea ? .record : .capture
+            let start = parameters["start"].map { $0 == "1" || $0 == "true" } ?? false
             let auto = parameters["autoscroll"].map { $0 == "1" || $0 == "true" }
-            Task { await captureRect(rect, display: display, intent: intent, autoScroll: auto) }
+            Task { await captureRect(rect, display: display, intent: intent, autoScroll: auto, startRecording: start) }
             return
         }
         switch cmd {
@@ -44,6 +47,13 @@ final class CaptureCoordinator {
         case .captureText: Task { await captureArea(mode: .text) }
         case .scrollingCapture: Task { await captureArea(mode: .scrolling) }
         case .allInOne: Task { await captureArea(mode: .allInOne) }
+        case .recordArea: record(.area)
+        case .recordWindow: record(.window)
+        case .recordFullscreen: record(nil)
+        case .pauseRecording:
+            if let r = RecordingController.current { r.togglePause() } else { NSSound.beep() }
+        case .stopRecording:
+            if let r = RecordingController.current, r.state != .preparing { r.primaryAction() } else { NSSound.beep() }
         case .selfTimer:
             let secs = Int(parameters["seconds"] ?? "") ?? Settings.shared.selfTimerSeconds
             Task { await selfTimer(seconds: secs) }
@@ -103,6 +113,10 @@ final class CaptureCoordinator {
         case .area(let snap, let rect, let intent):
             let global = rect.offsetBy(dx: snap.globalFrame.minX, dy: snap.globalFrame.minY)
             Settings.shared.previousArea = (snap.displayID, global)
+            if intent == .record {
+                RecordingController.prepare(.area(displayID: snap.displayID, rect: global.integral), actions: takeActionOverride())
+                return
+            }
             if intent == .scrolling {
                 ScrollingCaptureController.start(displayID: snap.displayID, globalRect: global, scale: snap.scale)
                 return
@@ -131,6 +145,59 @@ final class CaptureCoordinator {
         }
     }
 
+    // MARK: Recording
+
+    /// Pick what to record, then show the recording bar. `mode` nil means the
+    /// display with the pointer. Any record shortcut also starts a recording
+    /// that is ready, or stops the one that is running.
+    private func record(_ mode: SelectionMode?) {
+        if let r = RecordingController.current { r.primaryAction(); return }
+        Task { await pickAndRecord(mode) }
+    }
+
+    private func pickAndRecord(_ mode: SelectionMode?) async {
+        guard !busy, !SelectionOverlay.isActive, !ScrollingCaptureController.isActive, ensurePermission() else { return }
+        busy = true
+        defer { busy = false }
+        let actions = takeActionOverride()
+        guard let mode else {
+            let mouse = NSEvent.mouseLocation
+            guard let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? NSScreen.main else { return }
+            RecordingController.prepare(.display(ScreenCapturer.displayID(of: screen)), actions: actions)
+            return
+        }
+        let snaps: [DisplaySnapshot]
+        do { snaps = try await ScreenCapturer.snapshotAllDisplays() } catch { report(error); return }
+        // The screen stays live while selecting: a recording shows what
+        // happens next, not the moment the shortcut was pressed.
+        guard let result = await SelectionOverlay.present(snapshots: snaps, mode: mode, frozen: false) else { return }
+        switch result {
+        case .area(let snap, let rect, _):
+            let global = SelectionGeometry.integral(rect).offsetBy(dx: snap.globalFrame.minX, dy: snap.globalFrame.minY)
+            RecordingController.prepare(.area(displayID: snap.displayID, rect: global), actions: actions)
+        case .window(_, let info, _):
+            RecordingController.prepare(.window(info), actions: actions)
+        }
+    }
+
+    private func takeActionOverride() -> Set<AfterCaptureAction>? {
+        defer { actionOverride = nil }
+        return actionOverride
+    }
+
+    /// A finished recording is always in the save folder already, so closing
+    /// its thumbnail never loses it. Annotate and pin don't apply to video.
+    func deliverRecording(_ capture: Capture, actions override: Set<AfterCaptureAction>?) {
+        lastRecording = capture
+        let actions = override ?? Settings.shared.afterCaptureActions
+        if actions.contains(.copy) { capture.copyToClipboard() }
+        if actions.contains(.showOverlay) || actions.isDisjoint(with: [.copy, .save]) {
+            QuickAccessController.shared.show(capture)
+        } else {
+            Toast.show(actions.contains(.copy) ? "Recording saved and copied" : "Recording saved", detail: capture.savedURL?.lastPathComponent)
+        }
+    }
+
     private static func rect(from p: [String: String]) -> CGRect? {
         guard let x = Double(p["x"] ?? ""), let y = Double(p["y"] ?? ""),
               let w = Double(p["width"] ?? ""), let h = Double(p["height"] ?? ""), w >= 1, h >= 1 else { return nil }
@@ -139,7 +206,7 @@ final class CaptureCoordinator {
 
     /// Capture a rectangle given in points from the top-left of display
     /// `display` (1 is the main display, then left to right).
-    func captureRect(_ rect: CGRect, display: Int, intent: AreaIntent, autoScroll: Bool?) async {
+    func captureRect(_ rect: CGRect, display: Int, intent: AreaIntent, autoScroll: Bool?, startRecording: Bool = false) async {
         guard !busy, !SelectionOverlay.isActive, !ScrollingCaptureController.isActive, ensurePermission() else { return }
         busy = true
         defer { busy = false }
@@ -159,6 +226,8 @@ final class CaptureCoordinator {
         switch intent {
         case .scrolling:
             ScrollingCaptureController.start(displayID: snap.displayID, globalRect: global, scale: snap.scale, autoStart: autoScroll)
+        case .record:
+            RecordingController.prepare(.area(displayID: snap.displayID, rect: global), actions: takeActionOverride(), startNow: startRecording)
         case .text:
             if let image = crop(snap, local) { TextRecognizer.recognizeAndCopy(image) }
         case .capture:

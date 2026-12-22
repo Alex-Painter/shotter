@@ -42,6 +42,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NotificationCenter.default.addObserver(forName: .shortcutsChanged, object: nil, queue: .main) { _ in
             HotKeyManager.shared.registerAll()
         }
+        NotificationCenter.default.addObserver(forName: .recordingChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.updateStatusItem() }
+        }
         _ = HistoryStore.shared
 
         if !Settings.shared.hasCompletedOnboarding || !ScreenCapturer.hasPermission {
@@ -72,7 +75,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return false
     }
 
+    /// A recording in progress is saved before quitting.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        MainActor.assumeIsolated {
+            guard let recording = RecordingController.current else { return .terminateNow }
+            recording.finishBeforeQuitting { NSApp.reply(toApplicationShouldTerminate: true) }
+            return .terminateLater
+        }
+    }
+
     // MARK: Menu bar icon
+
+    /// While recording, the icon turns into a red dot with the time.
+    @MainActor private func updateStatusItem() {
+        guard let button = statusItem?.button else { return }
+        let state = RecordingController.current?.state
+        let active = state == .recording || state == .paused
+        let symbol = active ? (state == .paused ? "pause.circle" : "record.circle.fill") : "camera.viewfinder"
+        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: active ? "Shotter, recording" : "Shotter")
+        button.image?.isTemplate = true
+        button.contentTintColor = state == .recording ? .systemRed : nil
+        button.imagePosition = active ? .imageLeading : .imageOnly
+        button.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        button.title = active ? " " + RecordingMath.clock(RecordingController.current?.elapsed ?? 0) : ""
+        statusItem.length = active ? NSStatusItem.variableLength : NSStatusItem.squareLength
+    }
 
     private func buildStatusItem() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -105,6 +132,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             i.setAccessibilityIdentifier("shotter.menu.\(cmd.rawValue)")
             return i
         }
+        if let recording = MainActor.assumeIsolated({ RecordingController.current }) {
+            let state = MainActor.assumeIsolated { recording.state }
+            if state == .recording || state == .paused {
+                menu.addItem(item(.stopRecording))
+                let pause = item(.pauseRecording)
+                pause.title = state == .paused ? "Resume Recording" : "Pause Recording"
+                menu.addItem(pause)
+                menu.addItem(ClosureMenuItem(title: "Restart Recording") { MainActor.assumeIsolated { recording.restart() } })
+                menu.addItem(ClosureMenuItem(title: "Discard Recording") { MainActor.assumeIsolated { recording.discard() } })
+                menu.addItem(.separator())
+            }
+        }
         // Ordered like CleanShot's menu: All-In-One first, then each mode.
         menu.addItem(item(.allInOne))
         menu.addItem(.separator())
@@ -112,6 +151,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(item(c))
         }
         menu.addItem(.separator())
+        if !MainActor.assumeIsolated({ RecordingController.isActive }) {
+            for c in [CaptureCommand.recordArea, .recordWindow, .recordFullscreen] { menu.addItem(item(c)) }
+            menu.addItem(.separator())
+        }
         menu.addItem(item(.captureText))
         menu.addItem(item(.pickColor))
         menu.addItem(.separator())

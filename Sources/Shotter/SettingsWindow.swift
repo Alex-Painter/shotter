@@ -77,6 +77,16 @@ final class SettingsModel: ObservableObject {
     @Published var sound: Bool { didSet { s.playSound = sound } }
     @Published var hideIcons: Bool { didSet { s.hideDesktopIcons = hideIcons } }
     @Published var timer: Int { didSet { s.selfTimerSeconds = timer } }
+    @Published var recFormat: RecordingFormat { didSet { s.recordingFormat = recFormat } }
+    @Published var recFPS: Int { didSet { s.recordingFPS = recFPS } }
+    @Published var recRetina: Bool { didSet { s.recordingRetina = recRetina } }
+    @Published var recCursor: Bool { didSet { s.recordingCursor = recCursor } }
+    @Published var recClicks: Bool { didSet { s.recordingClicks = recClicks } }
+    @Published var recSound: Bool { didSet { s.recordingSystemAudio = recSound } }
+    @Published var recMic: Bool { didSet { s.recordingMicrophone = recMic } }
+    @Published var recCountdown: Int { didSet { s.recordingCountdown = recCountdown } }
+    @Published var gifFPS: Int { didSet { s.gifFPS = gifFPS } }
+    @Published var gifWidth: Int { didSet { s.gifWidth = gifWidth } }
     @Published var historyEnabled: Bool { didSet { HistoryStore.shared.enabled = historyEnabled } }
     @Published var historyDays: Int { didSet { HistoryStore.shared.retentionDays = historyDays } }
     @Published var launchAtLogin: Bool {
@@ -111,6 +121,16 @@ final class SettingsModel: ObservableObject {
         sound = s.playSound
         hideIcons = s.hideDesktopIcons
         timer = s.selfTimerSeconds
+        recFormat = s.recordingFormat
+        recFPS = s.recordingFPS
+        recRetina = s.recordingRetina
+        recCursor = s.recordingCursor
+        recClicks = s.recordingClicks
+        recSound = s.recordingSystemAudio
+        recMic = s.recordingMicrophone
+        recCountdown = s.recordingCountdown
+        gifFPS = s.gifFPS
+        gifWidth = s.gifWidth
         historyEnabled = HistoryStore.shared.enabled
         historyDays = HistoryStore.shared.retentionDays
         launchAtLogin = SMAppService.mainApp.status == .enabled
@@ -142,12 +162,13 @@ final class SettingsModel: ObservableObject {
 }
 
 enum SettingsPane: String, CaseIterable {
-    case general, screenshots, quickAccess, shortcuts, history, advanced
+    case general, screenshots, recording, quickAccess, shortcuts, history, advanced
 
     var title: String {
         switch self {
         case .general: return "General"
         case .screenshots: return "Screenshots"
+        case .recording: return "Recording"
         case .quickAccess: return "Quick Access"
         case .shortcuts: return "Shortcuts"
         case .history: return "History"
@@ -159,6 +180,7 @@ enum SettingsPane: String, CaseIterable {
         switch self {
         case .general: return "gearshape"
         case .screenshots: return "camera.viewfinder"
+        case .recording: return "record.circle"
         case .quickAccess: return "rectangle.on.rectangle"
         case .shortcuts: return "command"
         case .history: return "clock"
@@ -170,6 +192,7 @@ enum SettingsPane: String, CaseIterable {
         switch self {
         case .general: return AnyView(GeneralSettings())
         case .screenshots: return AnyView(CaptureSettings())
+        case .recording: return AnyView(RecordingSettings())
         case .quickAccess: return AnyView(QuickAccessSettings())
         case .shortcuts: return AnyView(ShortcutSettings())
         case .history: return AnyView(HistorySettings())
@@ -250,6 +273,49 @@ struct CaptureSettings: View {
             }
             Section {
                 Text("While selecting: drag for an area, click a window to capture it, Space to switch area and window (hold it while dragging to move), Shift for a square, Option to draw from the center, arrow keys to nudge (Shift: 10), Tab to switch displays, Return to capture the hovered window, Esc to cancel.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+struct RecordingSettings: View {
+    @StateObject private var m = SettingsModel()
+    var body: some View {
+        Form {
+            Section("Recording") {
+                Picker("Record as", selection: $m.recFormat) {
+                    ForEach(RecordingFormat.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                Picker("Countdown", selection: $m.recCountdown) {
+                    Text("Off").tag(0)
+                    ForEach([3, 5, 10], id: \.self) { Text("\($0) seconds").tag($0) }
+                }
+                Toggle("Show the pointer", isOn: $m.recCursor)
+                if #available(macOS 15.0, *) {
+                    Toggle("Show mouse clicks", isOn: $m.recClicks).disabled(!m.recCursor)
+                }
+            }
+            Section("Video") {
+                Picker("Frames per second", selection: $m.recFPS) {
+                    ForEach([15, 24, 30, 60], id: \.self) { Text("\($0)").tag($0) }
+                }
+                Toggle("Record at Retina resolution (2x)", isOn: $m.recRetina)
+                Toggle("Record computer audio", isOn: $m.recSound)
+                Toggle("Record microphone", isOn: $m.recMic)
+            }
+            Section("GIF") {
+                Picker("Frames per second", selection: $m.gifFPS) {
+                    ForEach([10, 15, 20, 25], id: \.self) { Text("\($0)").tag($0) }
+                }
+                Picker("Largest width", selection: $m.gifWidth) {
+                    ForEach([480, 640, 800, 1200], id: \.self) { Text("\($0) pixels").tag($0) }
+                    Text("As recorded").tag(0)
+                }
+            }
+            Section {
+                Text("Recordings are saved to your folder as soon as they end. Press the record shortcut again to stop.")
                     .font(.callout).foregroundStyle(.secondary)
             }
         }

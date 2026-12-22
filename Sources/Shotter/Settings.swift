@@ -101,6 +101,16 @@ final class Settings {
             "HideDesktopIcons": false,
             "SelfTimerSeconds": 5,
             "ScrollAutoScroll": true,
+            "RecordingFormat": RecordingFormat.mp4.rawValue,
+            "RecordingFPS": 30,
+            "RecordingRetina": true,
+            "RecordingCursor": true,
+            "RecordingClicks": false,
+            "RecordingSystemAudio": true,
+            "RecordingMicrophone": false,
+            "RecordingCountdown": 3,
+            "GIFFPS": 15,
+            "GIFWidth": 800,
         ])
     }
 
@@ -196,6 +206,21 @@ final class Settings {
     var hasCompletedOnboarding: Bool { get { bool("HasCompletedOnboarding") } set { d.set(newValue, forKey: "HasCompletedOnboarding") } }
     var selfTimerSeconds: Int { get { max(1, d.integer(forKey: "SelfTimerSeconds")) } set { d.set(newValue, forKey: "SelfTimerSeconds") } }
     var scrollAutoScroll: Bool { get { bool("ScrollAutoScroll") } set { d.set(newValue, forKey: "ScrollAutoScroll") } }
+    // Screen recording
+    var recordingFormat: RecordingFormat {
+        get { RecordingFormat(rawValue: d.string(forKey: "RecordingFormat") ?? "") ?? .mp4 }
+        set { d.set(newValue.rawValue, forKey: "RecordingFormat") }
+    }
+    var recordingFPS: Int { get { min(max(d.integer(forKey: "RecordingFPS"), 5), 60) } set { d.set(newValue, forKey: "RecordingFPS") } }
+    var recordingRetina: Bool { get { bool("RecordingRetina") } set { d.set(newValue, forKey: "RecordingRetina") } }
+    var recordingCursor: Bool { get { bool("RecordingCursor") } set { d.set(newValue, forKey: "RecordingCursor") } }
+    var recordingClicks: Bool { get { bool("RecordingClicks") } set { d.set(newValue, forKey: "RecordingClicks") } }
+    var recordingSystemAudio: Bool { get { bool("RecordingSystemAudio") } set { d.set(newValue, forKey: "RecordingSystemAudio") } }
+    var recordingMicrophone: Bool { get { bool("RecordingMicrophone") } set { d.set(newValue, forKey: "RecordingMicrophone") } }
+    var recordingCountdown: Int { get { max(0, d.integer(forKey: "RecordingCountdown")) } set { d.set(newValue, forKey: "RecordingCountdown") } }
+    var gifFPS: Int { get { min(max(d.integer(forKey: "GIFFPS"), 1), 50) } set { d.set(newValue, forKey: "GIFFPS") } }
+    /// Widest GIF in pixels. 0 keeps the recorded size.
+    var gifWidth: Int { get { max(0, d.integer(forKey: "GIFWidth")) } set { d.set(newValue, forKey: "GIFWidth") } }
     /// Gradient index behind window captures in the "background" style.
     var windowBackgroundGradient: Int { get { d.integer(forKey: "WindowBackgroundGradient") } set { d.set(newValue, forKey: "WindowBackgroundGradient") } }
 

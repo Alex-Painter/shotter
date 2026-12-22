@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 import ShotterCore
 
 enum CaptureKind: String {
-    case area, window, fullscreen, previous, scrolling, annotated, opened
+    case area, window, fullscreen, previous, scrolling, annotated, opened, recording
     var title: String {
         switch self {
         case .area: return "Area"
@@ -14,8 +14,15 @@ enum CaptureKind: String {
         case .scrolling: return "Scrolling"
         case .annotated: return "Annotated"
         case .opened: return "Image"
+        case .recording: return "Recording"
         }
     }
+}
+
+struct RecordingInfo {
+    let format: RecordingFormat
+    let duration: Double
+    let pixelSize: CGSize
 }
 
 /// One screenshot as it moves through the app: overlay, editor, pin, file.
@@ -27,6 +34,9 @@ final class Capture {
     let date = Date()
     /// Where the user saved it, if they did.
     var savedURL: URL?
+    /// Set for screen recordings. `image` is then only the first frame, and
+    /// the recording itself is the file at `savedURL`.
+    private(set) var recording: RecordingInfo?
     /// The screen area it came from, in global top-left points, for area
     /// captures. A pin opens right there, over what was captured.
     var screenRect: CGRect?
@@ -36,6 +46,23 @@ final class Capture {
         self.image = image
         self.scale = max(1, scale)
         self.kind = kind
+    }
+
+    /// A finished recording. Without a poster a plain dark picture stands in.
+    init?(recording: RecordingInfo, poster: CGImage?, url: URL) {
+        guard let image = poster ?? Capture.blank(recording.pixelSize) else { return nil }
+        self.image = image
+        scale = 1
+        kind = .recording
+        self.recording = recording
+        savedURL = url
+    }
+
+    private static func blank(_ size: CGSize) -> CGImage? {
+        guard let ctx = CGContext(data: nil, width: max(2, Int(size.width / 4)), height: max(2, Int(size.height / 4)), bitsPerComponent: 8,
+                                  bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        return ctx.makeImage()
     }
 
     var pointSize: NSSize { NSSize(width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale) }
@@ -97,6 +124,7 @@ final class Capture {
     /// A file on disk for drag and drop. Reuses the saved file when there is one.
     func fileForDragging() -> URL? {
         if let savedURL, FileManager.default.fileExists(atPath: savedURL.path) { return savedURL }
+        if recording != nil { return nil }   // moved or deleted
         if let tempURL, FileManager.default.fileExists(atPath: tempURL.path) { return tempURL }
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("Shotter", isDirectory: true)
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -113,6 +141,11 @@ final class Capture {
     func copyToClipboard() {
         let pb = NSPasteboard.general
         pb.clearContents()
+        if recording != nil {
+            // The file itself, so it pastes into Finder, chat apps and mail.
+            if let savedURL { pb.writeObjects([savedURL as NSURL]) }
+            return
+        }
         // Write PNG data plus the image object, so both image-aware apps and
         // apps that only take a file-ish PNG get it.
         let item = NSPasteboardItem()
@@ -123,6 +156,7 @@ final class Capture {
 
     @discardableResult
     func saveToFolder() -> URL? {
+        if recording != nil { return savedURL }   // saved when it ended
         let folder = Settings.shared.saveFolder
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let url = FileNaming.uniqueURL(in: folder, name: fileName)

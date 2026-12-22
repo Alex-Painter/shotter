@@ -55,6 +55,6 @@ else
   echo "==> Signing with: $IDENTITY"
 fi
 codesign --force --sign "$IDENTITY" --options runtime --timestamp=none \
-  --identifier dev.shotter.Shotter "$APP"
+  --entitlements Resources/Shotter.entitlements --identifier dev.shotter.Shotter "$APP"
 codesign --verify --strict "$APP"
 echo "==> Built $APP ($REV)"
