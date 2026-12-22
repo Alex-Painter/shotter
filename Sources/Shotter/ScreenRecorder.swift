@@ -112,7 +112,7 @@ final class ScreenRecorder: NSObject, @unchecked Sendable {
         config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(options.fps))
         config.queueDepth = 6
         config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
-        config.colorSpaceName = CGColorSpace.itur_709
+        config.colorSpaceName = CGColorSpace.sRGB   // `receiveFrame` relies on it
         config.colorMatrix = kCVImageBufferYCbCrMatrix_ITU_R_709_2
         config.showsCursor = options.showsCursor
         if #available(macOS 15.0, *) { config.showMouseClicks = options.showsClicks && options.showsCursor }
@@ -129,13 +129,17 @@ final class ScreenRecorder: NSObject, @unchecked Sendable {
         pixelHeight = config.height
         writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
         writer.shouldOptimizeForNetworkUse = true
+        // sRGB keeps the pixels as they are. Before macOS 15 a file can't say
+        // so, and the writer converts them to Rec. 709.
+        let transfer: String
+        if #available(macOS 15.0, *) { transfer = AVVideoTransferFunction_IEC_sRGB } else { transfer = AVVideoTransferFunction_ITU_R_709_2 }
         video = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264,
             AVVideoWidthKey: config.width,
             AVVideoHeightKey: config.height,
             AVVideoColorPropertiesKey: [
                 AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
-                AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+                AVVideoTransferFunctionKey: transfer,
                 AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
             ],
             AVVideoCompressionPropertiesKey: [
@@ -275,6 +279,10 @@ final class ScreenRecorder: NSObject, @unchecked Sendable {
               let info = (CMSampleBufferGetSampleAttachmentsArray(buffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first,
               let raw = info[.status] as? Int, let status = SCFrameStatus(rawValue: raw),
               status == .complete || status == .started else { return }
+        // The pixels have the sRGB curve we asked for, but ScreenCaptureKit
+        // labels them Rec. 709. The writer would believe that and brighten
+        // the midtones (gray 128 became 145).
+        CVBufferSetAttachment(image, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_sRGB, .shouldPropagate)
         latestImage = image
         if !timeline.hasStarted {
             // The clock starts with the first picture, not with the request.

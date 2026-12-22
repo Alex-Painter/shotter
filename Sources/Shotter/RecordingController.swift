@@ -422,10 +422,10 @@ final class RecordingBar: NSPanel {
 
     private var acceptsKeys = true
     private let formatControl = NSSegmentedControl(labels: RecordingFormat.allCases.map(\.title), trackingMode: .selectOne, target: nil, action: nil)
-    private var soundToggle: NSButton!
-    private var micToggle: NSButton!
-    private var clicksToggle: NSButton!
-    private var pauseButton: NSButton!
+    private var soundToggle: BarButton!
+    private var micToggle: BarButton!
+    private var clicksToggle: BarButton!
+    private var pauseButton: BarButton!
     private let dot = NSTextField(labelWithString: "●")
     private let time = NSTextField(labelWithString: "0:00")
     private let message = NSTextField(labelWithString: "")
@@ -451,6 +451,13 @@ final class RecordingBar: NSPanel {
         bg.appearance = NSAppearance(named: .vibrantDark)
         bg.wantsLayer = true
         bg.layer?.cornerRadius = 12
+        bg.layer?.masksToBounds = true
+        // The material alone turns pale gray over a white page.
+        let tint = NSView(frame: bg.bounds)
+        tint.autoresizingMask = [.width, .height]
+        tint.wantsLayer = true
+        tint.layer?.backgroundColor = NSColor(white: 0.1, alpha: 0.75).cgColor
+        bg.addSubview(tint)
 
         formatControl.target = self
         formatControl.action = #selector(formatChanged)
@@ -463,7 +470,7 @@ final class RecordingBar: NSPanel {
             clicksToggle.toolTip = "Showing mouse clicks needs macOS 15 or later"
         }
         let record = button("Record", "record.circle", "Start recording (Return)", #selector(recordTapped))
-        record.contentTintColor = .systemRed
+        record.symbolColor = .systemRed
         let cancel = button(nil, "xmark", "Cancel (Esc)", #selector(cancelTapped))
 
         dot.textColor = .systemRed
@@ -473,7 +480,7 @@ final class RecordingBar: NSPanel {
         let restart = button(nil, "arrow.counterclockwise", "Restart", #selector(restartTapped))
         let discard = button(nil, "trash", "Discard", #selector(discardTapped))
         let stop = button("Stop", "stop.fill", "Stop and save", #selector(stopTapped))
-        stop.contentTintColor = .systemRed
+        stop.symbolColor = .systemRed
         message.textColor = .secondaryLabelColor
 
         optionViews = [formatControl, soundToggle, micToggle, clicksToggle, record, cancel]
@@ -509,10 +516,9 @@ final class RecordingBar: NSPanel {
         }
     }
 
-    private func button(_ title: String?, _ symbol: String, _ tip: String, _ action: Selector) -> NSButton {
-        let b = NSButton(title: title ?? "", image: NSImage(systemSymbolName: symbol, accessibilityDescription: tip) ?? NSImage(),
-                         target: self, action: action)
-        b.bezelStyle = .texturedRounded
+    private func button(_ title: String?, _ symbol: String, _ tip: String, _ action: Selector) -> BarButton {
+        let b = BarButton(title: title ?? "", image: NSImage(systemSymbolName: symbol, accessibilityDescription: tip) ?? NSImage(),
+                          target: self, action: action)
         b.imagePosition = title == nil ? .imageOnly : .imageLeading
         b.toolTip = tip
         b.setAccessibilityLabel(tip)
@@ -520,9 +526,9 @@ final class RecordingBar: NSPanel {
         return b
     }
 
-    private func toggle(_ title: String, _ symbol: String, _ tip: String, _ action: Selector) -> NSButton {
+    private func toggle(_ title: String, _ symbol: String, _ tip: String, _ action: Selector) -> BarButton {
         let b = button(title, symbol, tip, action)
-        b.setButtonType(.pushOnPushOff)
+        b.isToggle = true
         b.setAccessibilityIdentifier("recording.\(title.lowercased())")
         return b
     }
@@ -535,7 +541,6 @@ final class RecordingBar: NSPanel {
                                  (clicksToggle!, s.recordingClicks && clicksToggle.isEnabled, clicksToggle.isEnabled)] {
             b.isEnabled = enabled
             b.state = on && enabled ? .on : .off
-            b.contentTintColor = on && enabled ? .controlAccentColor : nil
         }
     }
 
@@ -583,4 +588,39 @@ final class RecordingBar: NSPanel {
     @objc private func restartTapped() { onRestart?() }
     @objc private func discardTapped() { onDiscard?() }
     @objc private func stopTapped() { onStop?() }
+}
+
+/// A button on the recording bar. It draws its own background: the system
+/// styles dim in a window that isn't key, and the bar never is while recording.
+private final class BarButton: NSButton {
+    var symbolColor = NSColor.white { didSet { needsDisplay = true } }
+    var isToggle = false { didSet { setButtonType(isToggle ? .pushOnPushOff : .momentaryChange) } }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: super.intrinsicContentSize.width + 16, height: 24)
+    }
+
+    override var wantsUpdateLayer: Bool { false }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let on = isToggle && state == .on
+        let fill = on ? NSColor.controlAccentColor : NSColor(white: 1, alpha: isHighlighted ? 0.3 : 0.14)
+        fill.setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
+
+        let alpha: CGFloat = isEnabled ? 1 : 0.35
+        let text = NSAttributedString(string: title, attributes: [
+            .font: NSFont.systemFont(ofSize: 12.5, weight: .medium), .foregroundColor: NSColor.white.withAlphaComponent(alpha),
+        ])
+        let config = NSImage.SymbolConfiguration(pointSize: 12, weight: .semibold)
+            .applying(.init(paletteColors: [symbolColor.withAlphaComponent(alpha)]))
+        let symbol = image?.withSymbolConfiguration(config)
+        let icon = symbol?.size ?? .zero
+        let gap: CGFloat = title.isEmpty || icon.width == 0 ? 0 : 5
+        var x = (bounds.width - icon.width - gap - text.size().width) / 2
+        symbol?.draw(in: NSRect(x: x, y: (bounds.height - icon.height) / 2, width: icon.width, height: icon.height),
+                     from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        x += icon.width + gap
+        text.draw(at: NSPoint(x: x, y: (bounds.height - text.size().height) / 2))
+    }
 }
