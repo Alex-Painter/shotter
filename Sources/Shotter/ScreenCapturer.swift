@@ -90,6 +90,9 @@ enum ScreenCapturer {
             }
             var result: [DisplaySnapshot] = []
             for try await snap in group { if let snap { result.append(snap) } }
+            // With the screen locked, ScreenCaptureKit can list no displays
+            // while NSScreen still has them. Callers count on at least one.
+            guard !result.isEmpty else { throw CaptureError.noDisplays }
             return result
         }
     }
