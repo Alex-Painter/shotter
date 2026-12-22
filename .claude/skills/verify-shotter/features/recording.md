@@ -4,9 +4,6 @@ Records an area, one window or a whole display to MP4 or GIF, with optional
 computer audio, microphone and mouse clicks. A floating bar controls it. The
 file goes to the save folder when the recording ends.
 
-These recipes were written with the feature and have not been run yet. Fix
-whatever doesn't match when you first use them.
-
 ## Sub-features
 
 - REC-1 area: drag, then Record (or Return) on the bar; a countdown runs first.
@@ -39,4 +36,9 @@ Preconditions: baseline. Something on screen has to move, or the video is one st
 
 - The bar, the dashed frame and thumbnails must not be in the video.
 - Microphone needs its own permission, which a person has to click once.
-- Showing clicks needs macOS 15.
+- The first recording can bring up a macOS prompt about bypassing the private window picker. It covers the middle of the screen but recording goes on. Leave it to the user and keep the test area clear of it.
+- Compare colors with a screenshot of the same area (`screencapture -x -R`), both converted to sRGB: gray 128 must stay within 2. Check an area and a window, ScreenCaptureKit labels them differently.
+- Showing clicks needs macOS 15. Hold the button (`down … , sleep 900 , up …`): the circle only shows while it is down.
+- The bar's options are saved in the user's own preferences (`dev.shotter.Shotter`). Export them before the run (`defaults export`) and put back what you changed.
+- With a full menu bar the icon hides behind the notch. Read its time and menu through Accessibility (`menu bar 2` of the process).
+- `ffprobe` may be missing. AVFoundation reads frame times, audio tracks and pictures as well.

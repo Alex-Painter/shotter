@@ -115,7 +115,11 @@ final class ScreenRecorder: NSObject, @unchecked Sendable {
         config.colorSpaceName = CGColorSpace.sRGB   // `receiveFrame` relies on it
         config.colorMatrix = kCVImageBufferYCbCrMatrix_ITU_R_709_2
         config.showsCursor = options.showsCursor
-        if #available(macOS 15.0, *) { config.showMouseClicks = options.showsClicks && options.showsCursor }
+        if #available(macOS 15.0, *), options.showsClicks, options.showsCursor {
+            config.showMouseClicks = true
+            // ScreenCaptureKit only draws the click circles in BGRA.
+            config.pixelFormat = kCVPixelFormatType_32BGRA
+        }
         config.capturesAudio = options.systemAudio
         config.excludesCurrentProcessAudio = true
         config.sampleRate = 48_000

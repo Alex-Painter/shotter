@@ -92,6 +92,10 @@ $DRIVE down 200 200 , to 400 300 , hold space , to 500 400 , release space , up 
 $DRIVE key esc
 ```
 
+`drive` refuses to send keys while a macOS permission prompt is open: the
+prompt can take focus, and Return would press Allow. Only the user answers
+prompts. Quitting Shotter doesn't close one. Don't click on it either.
+
 Stable handles, not guesses:
 
 - **Hotkeys** (defaults): ⇧⌘4 area, ⇧⌘5 window, ⇧⌘3 fullscreen, ⇧⌘6 previous

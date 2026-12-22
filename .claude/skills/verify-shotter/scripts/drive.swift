@@ -55,7 +55,19 @@ func mouse(_ type: CGEventType, _ p: CGPoint, button: CGMouseButton = .left, cli
 
 func current() -> CGPoint { CGEvent(source: nil)?.location ?? .zero }
 
+/// A macOS permission prompt can take keyboard focus, and Return then presses
+/// its Allow button. Only a person may answer one, so no key is sent while a
+/// prompt is on screen.
+func refuseKeysDuringPrompt() {
+    let owners = ["UserNotificationCenter", "universalAccessAuthWarn", "CoreServicesUIAgent", "SecurityAgent", "coreautha"]
+    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+    for w in list where owners.contains(w[kCGWindowOwnerName as String] as? String ?? "") && (w[kCGWindowLayer as String] as? Int ?? 0) > 0 {
+        fail("drive: a macOS prompt is open, so no key was sent. A person has to answer it first.")
+    }
+}
+
 func key(_ combo: String) {
+    refuseKeysDuringPrompt()
     let parts = combo.lowercased().split(separator: "+").map(String.init)
     var flags: CGEventFlags = []
     var code: CGKeyCode?
@@ -72,6 +84,7 @@ func key(_ combo: String) {
 }
 
 func hold(_ name: String, down: Bool) {
+    if down { refuseKeysDuringPrompt() }
     let n = name.lowercased()
     if let f = modifierNames[n] {
         if down { heldFlags.insert(f) } else { heldFlags.remove(f) }
@@ -89,6 +102,7 @@ func hold(_ name: String, down: Bool) {
 
 func type(_ text: String) {
     for ch in text.utf16 {
+        refuseKeysDuringPrompt()
         var c = ch
         let d = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: true)
         d?.keyboardSetUnicodeString(stringLength: 1, unicodeString: &c)
