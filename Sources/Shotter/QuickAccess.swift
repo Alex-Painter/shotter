@@ -1,4 +1,5 @@
 import AppKit
+import ShotterCore
 
 /// The floating thumbnails that appear in a screen corner after each capture.
 /// Non-activating panels, so the app you were typing in keeps focus.
@@ -117,7 +118,7 @@ final class QuickAccessController {
 
     func saveAll() {
         for p in panels { p.capture.saveToFolder() }
-        if let first = panels.first?.capture.savedURL { Toast.show("Saved \(panels.count) screenshot\(panels.count == 1 ? "" : "s")", detail: first.deletingLastPathComponent().path) }
+        if let first = panels.first?.capture.savedURL { Toast.show("Saved \(panels.count) capture\(panels.count == 1 ? "" : "s")", detail: first.deletingLastPathComponent().path) }
         closeAll()
     }
 
@@ -126,7 +127,8 @@ final class QuickAccessController {
         show(c)
     }
 
-    var newest: Capture? { panels.last?.capture }
+    /// The newest screenshot (recordings can't be pinned).
+    var newest: Capture? { panels.last { $0.capture.recording == nil }?.capture }
 }
 
 final class QuickAccessPanel: NSPanel {
@@ -179,6 +181,8 @@ final class QuickAccessPanel: NSPanel {
     }
 
     @MainActor func saveAndClose() {
+        // A recording is saved already; show where.
+        if capture.recording != nil { revealInFinder(); controller?.close(self, remember: true); return }
         if let url = capture.saveToFolder() {
             Toast.show("Saved", detail: url.lastPathComponent)
             controller?.close(self, remember: true)
@@ -188,11 +192,18 @@ final class QuickAccessPanel: NSPanel {
     @MainActor func saveAs() { capture.saveAs(from: nil) }
 
     @MainActor func annotate() {
+        if let r = capture.recording {
+            guard let url = capture.savedURL, FileManager.default.fileExists(atPath: url.path) else { NSSound.beep(); return }
+            controller?.close(self, remember: true)
+            if r.format == .mp4 { RecordingWindowController.show(url) } else { NSWorkspace.shared.open(url) }
+            return
+        }
         controller?.close(self, remember: false)
         AnnotateWindowController.open(capture)
     }
 
     @MainActor func pin() {
+        guard capture.recording == nil else { NSSound.beep(); return }
         controller?.close(self, remember: false)
         PinWindow.pin(capture)
     }
@@ -218,7 +229,7 @@ final class QuickAccessPanel: NSPanel {
         MainActor.assumeIsolated {
             switch (cmd, key, event.keyCode) {
             case (true, "c", _): copyAndClose()
-            case (true, "s", _): event.modifierFlags.contains(.shift) ? saveAs() : saveAndClose()
+            case (true, "s", _): event.modifierFlags.contains(.shift) && capture.recording == nil ? saveAs() : saveAndClose()
             case (true, "e", _): annotate()
             case (true, "p", _): pin()
             case (true, "w", _), (_, _, 53): closePanel()
@@ -305,7 +316,12 @@ final class QuickAccessView: NSView, NSDraggingSource {
         addSubview(hoverLayer)
 
         buildButtons()
-        infoLabel.stringValue = "\(capture.image.width) × \(capture.image.height)"
+        if let r = capture.recording {
+            infoLabel.stringValue = "\(RecordingMath.clock(r.duration)) · \(Int(r.pixelSize.width)) × \(Int(r.pixelSize.height))"
+            addRecordingBadge(r)
+        } else {
+            infoLabel.stringValue = "\(capture.image.width) × \(capture.image.height)"
+        }
         infoLabel.font = .monospacedDigitSystemFont(ofSize: 10, weight: .medium)
         infoLabel.textColor = NSColor.white.withAlphaComponent(0.8)
         infoLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -320,11 +336,27 @@ final class QuickAccessView: NSView, NSDraggingSource {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    /// Tells a recording from a screenshot without hovering: "▶ 0:12" or "GIF 0:12".
+    private func addRecordingBadge(_ r: RecordingInfo) {
+        let label = NSTextField(labelWithString: "\(r.format == .gif ? "GIF" : "▶") \(RecordingMath.clock(r.duration))")
+        label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+        label.textColor = .white
+        label.sizeToFit()
+        let badge = NSView(frame: NSRect(x: 8, y: 8, width: label.frame.width + 12, height: label.frame.height + 6))
+        badge.wantsLayer = true
+        badge.layer?.cornerRadius = 5
+        badge.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.65).cgColor
+        label.setFrameOrigin(NSPoint(x: 6, y: 3))
+        badge.addSubview(label)
+        addSubview(badge, positioned: .below, relativeTo: hoverLayer)
+    }
+
     private func buildButtons() {
+        let recording = capture.recording
         let copy = PillButton(title: "Copy") { [weak self] in self?.panel?.copyAndClose() }
-        let save = PillButton(title: "Save") { [weak self] in self?.panel?.saveAndClose() }
+        let save = PillButton(title: recording == nil ? "Save" : "Show") { [weak self] in self?.panel?.saveAndClose() }
         copy.toolTip = "Copy (⌘C)"
-        save.toolTip = "Save (⌘S)"
+        save.toolTip = recording == nil ? "Save (⌘S)" : "Show in Finder (⌘S)"
         let stack = NSStackView(views: [copy, save])
         stack.orientation = .vertical
         stack.spacing = 6
@@ -338,13 +370,14 @@ final class QuickAccessView: NSView, NSDraggingSource {
         ])
 
         let close = IconButton(symbol: "xmark", tip: "Close (⌘W)") { [weak self] in self?.panel?.closePanel() }
-        let edit = IconButton(symbol: "pencil.tip", tip: "Annotate (⌘E)") { [weak self] in self?.panel?.annotate() }
+        let editIcon = recording == nil ? "pencil.tip" : recording?.format == .mp4 ? "scissors" : "play.fill"
+        let edit = IconButton(symbol: editIcon, tip: recording == nil ? "Annotate (⌘E)" : openTitle + " (⌘E)") { [weak self] in self?.panel?.annotate() }
         let pin = IconButton(symbol: "pin", tip: "Pin to screen (⌘P)") { [weak self] in self?.panel?.pin() }
         let more = IconButton(symbol: "ellipsis", tip: "More") { [weak self] in
             guard let self else { return }
             NSMenu.popUpContextMenu(self.contextMenu(), with: NSApp.currentEvent ?? NSEvent(), for: self)
         }
-        for (b, corner) in [(close, 0), (edit, 1), (pin, 2), (more, 3)] {
+        for (b, corner) in [(close, 0), (edit, 1), (pin, 2), (more, 3)] where recording == nil || b !== pin {
             b.translatesAutoresizingMaskIntoConstraints = false
             hoverLayer.addSubview(b)
             var cs = [b.widthAnchor.constraint(equalToConstant: 26), b.heightAnchor.constraint(equalToConstant: 26)]
@@ -414,6 +447,8 @@ final class QuickAccessView: NSView, NSDraggingSource {
         if operation != [] { MainActor.assumeIsolated { panel?.didFinishDrag() } }
     }
 
+    private var openTitle: String { capture.recording?.format == .gif ? "Open GIF" : "Play and Trim" }
+
     private func contextMenu() -> NSMenu {
         let m = NSMenu()
         func add(_ title: String, _ key: String = "", _ action: @escaping () -> Void) {
@@ -422,10 +457,14 @@ final class QuickAccessView: NSView, NSDraggingSource {
         }
         MainActor.assumeIsolated {
             add("Copy", "c") { [weak self] in self?.panel?.copyAndClose() }
-            add("Save", "s") { [weak self] in self?.panel?.saveAndClose() }
-            add("Save As…") { [weak self] in self?.panel?.saveAs() }
-            add("Annotate", "e") { [weak self] in self?.panel?.annotate() }
-            add("Pin to Screen", "p") { [weak self] in self?.panel?.pin() }
+            if capture.recording != nil {
+                add(openTitle, "e") { [weak self] in self?.panel?.annotate() }
+            } else {
+                add("Save", "s") { [weak self] in self?.panel?.saveAndClose() }
+                add("Save As…") { [weak self] in self?.panel?.saveAs() }
+                add("Annotate", "e") { [weak self] in self?.panel?.annotate() }
+                add("Pin to Screen", "p") { [weak self] in self?.panel?.pin() }
+            }
             if capture.savedURL != nil {
                 m.addItem(.separator())
                 add("Show in Finder") { [weak self] in self?.panel?.revealInFinder() }

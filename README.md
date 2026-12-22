@@ -4,7 +4,7 @@ A fast, native macOS screenshot tool that lives in the menu bar. Capture an
 area, window or screen, and the result floats in a corner where you can copy,
 save, annotate, pin or drag it into any app. Everything stays on your Mac.
 
-Screenshots only for now (no recording), and no accounts or cloud.
+It records the screen too, to video or GIF. No accounts, no cloud.
 
 ## Install
 
@@ -45,7 +45,9 @@ Other targets: `make run` (build and launch from ./build), `make test`,
 | ⇧⌘7 | Scrolling capture: select, Start, scroll (or let it auto-scroll), Done |
 | ⇧⌘2 | Capture text (OCR) to the clipboard |
 | ⇧⌘8 | Self-timer, then select an area |
-| none | All-In-One: one adjustable selection, then Capture, Scrolling or Text |
+| ⇧⌘9 | Record an area or window; press it again to stop |
+| none | Record Window, Record Fullscreen, Pause, Stop |
+| none | All-In-One: one adjustable selection, then Capture, Scrolling, Text or Record |
 
 All shortcuts can be changed in Settings → Shortcuts, and every command is in
 the menu bar menu.
@@ -55,10 +57,21 @@ dragging to move the selection), Shift for a square, Option to draw from the
 center, arrow keys to nudge a point (Shift: 10), Tab to move to the next
 display, Return to capture the window under the pointer (or the screen), Esc
 to cancel. In All-In-One, drag the handles or type a size, then press Return
-(or C), S for scrolling, T for text.
+(or C), S for scrolling, T for text, R to
+record.
 
 **After capture:** any mix of Quick Access overlay, copy, save, annotate and
 pin (Settings → General).
+
+**Screen recording:** pick an area (or click a window, or use Record
+Fullscreen), choose Video or GIF, computer sound, microphone and mouse
+clicks on the bar, then Record. While it runs the bar has the time, Pause,
+Restart, Discard and Stop; the menu bar icon shows the time as well. The bar
+and Shotter's other windows are never in the recording. Recordings are saved
+to your folder when they end, and the thumbnail offers Copy, Show in Finder
+and, for video, Play and Trim (which can also make a GIF). Frame rate,
+countdown and GIF size are in Settings → Recording. Showing mouse clicks
+needs macOS 15. The first time you use the microphone macOS asks for access.
 
 **Quick Access thumbnail:** hover for Copy / Save / Annotate / Pin, or use
 ⌘C ⌘S ⌘E ⌘P ⌘W. Drag it into any app. Swipe it toward the edge to dismiss.
@@ -99,18 +112,20 @@ screenshots.
 `capture-area`, `capture-window`, `capture-fullscreen`, `capture-previous`,
 `capture-text`, `capture-scrolling`, `self-timer?seconds=3`,
 `open-annotate?path=/path/to/image.png`, `open-clipboard`, `pin-last`,
-`unlock-pins`, `restore-recent`, `toggle-desktop-icons`, `history`, `settings`.
+`unlock-pins`, `record-area`, `record-window`, `record-fullscreen`,
+`pause-recording`, `stop-recording`, `restore-recent`, `toggle-desktop-icons`, `history`, `settings`.
 
 Area, text and scrolling captures take a rectangle (points from the top-left
 of the display; `display=2` for the next one) and skip the selection:
 `shotter://capture-area?x=100&y=100&width=640&height=400`.
-`capture-scrolling?…&autoscroll=1` starts scrolling straight away.
+`capture-scrolling?…&autoscroll=1` starts scrolling straight away, and
+`record-area?…&start=1` starts recording without the bar or countdown.
 Any capture takes `action=copy,save,annotate,pin,overlay` to override the
 after-capture actions once.
 
 ## Development
 
 - `Sources/ShotterCore`: pure logic (geometry, naming, commands, shortcuts), unit tested.
-- `Sources/Shotter`: the app (AppKit, ScreenCaptureKit, Vision).
+- `Sources/Shotter`: the app (AppKit, ScreenCaptureKit, AVFoundation, Vision).
 - `.claude/skills/verify-shotter`: drives the real app with real input and
   collects evidence. See its `SKILL.md`.

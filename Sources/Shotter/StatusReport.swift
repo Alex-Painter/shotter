@@ -21,6 +21,11 @@ enum StatusReport {
             last = ["kind": c.kind.rawValue, "pixelWidth": c.image.width, "pixelHeight": c.image.height,
                     "scale": c.scale, "savedPath": c.savedURL?.path ?? NSNull(), "date": ISO8601DateFormatter().string(from: c.date)]
         }
+        var lastRecording: [String: Any] = [:]
+        if let c = CaptureCoordinator.shared.lastRecording, let r = c.recording {
+            lastRecording = ["format": r.format.rawValue, "seconds": r.duration, "pixelWidth": Int(r.pixelSize.width),
+                             "pixelHeight": Int(r.pixelSize.height), "savedPath": c.savedURL?.path ?? NSNull()]
+        }
         // Window frames in global top-left coordinates (what CGEvent uses),
         // so scripts can point at a thumbnail or pin.
         let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
@@ -55,6 +60,10 @@ enum StatusReport {
             "selectionOverlayActive": SelectionOverlay.isActive,
             "historyCount": HistoryStore.shared.items.count,
             "lastCapture": last.isEmpty ? NSNull() : last,
+            "recordingState": RecordingController.current?.state.rawValue ?? "idle",
+            "recordingSeconds": RecordingController.current?.elapsed ?? 0,
+            "recordingBarFrame": RecordingController.current.map { topLeft($0.barFrame) } ?? [],
+            "lastRecording": lastRecording.isEmpty ? NSNull() : lastRecording,
             "afterCaptureActions": AfterCaptureAction.allCases.filter(s.afterCaptureActions.contains).map(\.rawValue),
             "lastRecognizedText": TextRecognizer.lastText ?? NSNull(),
             "scrollingCaptureActive": ScrollingCaptureController.isActive,

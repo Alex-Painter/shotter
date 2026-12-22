@@ -20,7 +20,7 @@ public struct Shortcut: Codable, Equatable, Hashable {
     // A few virtual key codes (kVK_ANSI_*).
     public enum Key {
         public static let k2: UInt32 = 0x13, k3: UInt32 = 0x14, k4: UInt32 = 0x15, k5: UInt32 = 0x17
-        public static let k6: UInt32 = 0x16, k7: UInt32 = 0x1A, k8: UInt32 = 0x1C
+        public static let k6: UInt32 = 0x16, k7: UInt32 = 0x1A, k8: UInt32 = 0x1C, k9: UInt32 = 0x19
     }
 
     public var displayString: String {
@@ -59,5 +59,6 @@ public struct Shortcut: Codable, Equatable, Hashable {
         .selfTimer: Shortcut(keyCode: Key.k8, modifiers: cmd | shift),
         .captureText: Shortcut(keyCode: Key.k2, modifiers: cmd | shift),
         .scrollingCapture: Shortcut(keyCode: Key.k7, modifiers: cmd | shift),
+        .recordArea: Shortcut(keyCode: Key.k9, modifiers: cmd | shift),
     ]
 }

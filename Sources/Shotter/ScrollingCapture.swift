@@ -335,8 +335,8 @@ extension ScrollStitch {
     }
 }
 
-/// Dashed outline around the region being captured.
-private final class RegionFrameView: NSView {
+/// Dashed outline around the region being captured or recorded.
+final class RegionFrameView: NSView {
     let inset: CGFloat
     init(inset: CGFloat) { self.inset = inset; super.init(frame: .zero) }
     required init?(coder: NSCoder) { fatalError() }

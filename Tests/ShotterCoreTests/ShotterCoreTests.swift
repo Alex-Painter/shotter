@@ -166,3 +166,72 @@ final class ScrollStitchTests: XCTestCase {
         XCTAssertEqual(out, expected)
     }
 }
+
+final class RecordingTests: XCTestCase {
+    func testTimelineLeavesOutPauses() {
+        var t = RecordingTimeline()
+        XCTAssertNil(t.offset(forSampleAt: 5))
+        t.open(at: 100)
+        t.close(at: 110)          // pause
+        XCTAssertFalse(t.isOpen)
+        XCTAssertEqual(t.duration(at: 125), 10)
+        t.open(at: 130)           // resume
+        XCTAssertEqual(t.duration(at: 135), 15)
+        XCTAssertEqual(t.offset(forSampleAt: 104), 100)
+        XCTAssertNil(t.offset(forSampleAt: 120), "recorded during the pause")
+        XCTAssertEqual(t.offset(forSampleAt: 132), 120, "132 lands at 12 s in the file")
+    }
+
+    func testTimelineDropsAudioThatRunsIntoAPause() {
+        var t = RecordingTimeline()
+        t.open(at: 0)
+        t.close(at: 1)
+        XCTAssertEqual(t.offset(forSampleAt: 0.98, lasting: 0.02), 0)
+        XCTAssertNil(t.offset(forSampleAt: 0.99, lasting: 0.02))
+    }
+
+    func testTimelineIgnoresRepeatedPauseAndResume() {
+        var t = RecordingTimeline()
+        t.close(at: 1)
+        XCTAssertFalse(t.hasStarted)
+        t.open(at: 1); t.open(at: 2)
+        t.close(at: 3); t.close(at: 9)
+        XCTAssertEqual(t.duration(at: 10), 2)
+    }
+
+    func testOutputSizeIsEvenAndFitsTheEncoder() {
+        let odd = RecordingMath.outputSize(width: 641, height: 401, scale: 1)
+        XCTAssertEqual([odd.width, odd.height], [640, 400])
+        let retina = RecordingMath.outputSize(width: 641, height: 401, scale: 2)
+        XCTAssertEqual([retina.width, retina.height], [1282, 802])
+        let fiveK = RecordingMath.outputSize(width: 2560, height: 1440, scale: 2)
+        XCTAssertEqual([fiveK.width, fiveK.height], [4096, 2304])
+        let tall = RecordingMath.outputSize(width: 1440, height: 2560, scale: 2)
+        XCTAssertEqual([tall.width, tall.height], [2304, 4096])
+    }
+
+    func testClock() {
+        XCTAssertEqual(RecordingMath.clock(7.9), "0:07")
+        XCTAssertEqual(RecordingMath.clock(750), "12:30")
+        XCTAssertEqual(RecordingMath.clock(3723), "1:02:03")
+    }
+
+    func testGIFKeepsTheLastFrameOfEachSlot() {
+        // 10 fps slots: two frames in the first, one in the third, then still until 2 s.
+        let f = GIFPlan.frames(times: [0, 0.05, 0.21], duration: 2, fps: 10)
+        XCTAssertEqual(f, [.init(index: 1, delay: 20), .init(index: 2, delay: 180)])
+    }
+
+    func testGIFDelaysAddUpToTheDuration() {
+        let times = (0..<90).map { Double($0) / 30 }
+        let f = GIFPlan.frames(times: times, duration: 3, fps: 15)
+        XCTAssertEqual(f.count, 45)
+        XCTAssertEqual(f.reduce(0) { $0 + $1.delay }, 300)
+    }
+
+    func testRecordingCommands() {
+        XCTAssertEqual(URLCommand(url: URL(string: "shotter://record-area")!)?.command, .recordArea)
+        XCTAssertEqual(URLCommand(url: URL(string: "shotter://stop-recording")!)?.command, .stopRecording)
+        XCTAssertEqual(Shortcut.defaults[.recordArea]?.displayString, "⇧⌘9")
+    }
+}

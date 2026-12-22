@@ -11,6 +11,11 @@ public enum CaptureCommand: String, CaseIterable, Codable {
     case scrollingCapture = "capture-scrolling"
     case allInOne = "all-in-one"
     case selfTimer = "self-timer"
+    case recordArea = "record-area"
+    case recordWindow = "record-window"
+    case recordFullscreen = "record-fullscreen"
+    case pauseRecording = "pause-recording"
+    case stopRecording = "stop-recording"
     case annotateClipboard = "open-clipboard"
     case toggleDesktopIcons = "toggle-desktop-icons"
     case restoreRecent = "restore-recent"
@@ -33,6 +38,11 @@ public enum CaptureCommand: String, CaseIterable, Codable {
         case .scrollingCapture: return "Scrolling Capture"
         case .allInOne: return "All-In-One"
         case .selfTimer: return "Self-Timer"
+        case .recordArea: return "Record Area or Window"
+        case .recordWindow: return "Record Window"
+        case .recordFullscreen: return "Record Fullscreen"
+        case .pauseRecording: return "Pause or Resume Recording"
+        case .stopRecording: return "Stop Recording"
         case .annotateClipboard: return "Annotate Image from Clipboard"
         case .toggleDesktopIcons: return "Toggle Desktop Icons"
         case .restoreRecent: return "Restore Recently Closed"
@@ -49,7 +59,7 @@ public enum CaptureCommand: String, CaseIterable, Codable {
     /// Commands that get a global hotkey.
     public static let hotkeyable: [CaptureCommand] = [
         .allInOne, .captureArea, .captureWindow, .captureFullscreen, .capturePrevious, .scrollingCapture,
-        .captureText, .selfTimer, .pinLast, .annotateClipboard, .openAnnotate, .history, .toggleDesktopIcons, .restoreRecent, .pickColor,
+        .captureText, .selfTimer, .recordArea, .recordWindow, .recordFullscreen, .pauseRecording, .stopRecording, .pinLast, .annotateClipboard, .openAnnotate, .history, .toggleDesktopIcons, .restoreRecent, .pickColor,
         .unlockPins,
     ]
 }
